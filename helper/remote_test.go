@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AMDL-Web/amcore-go/amhelper"
+	engine "github.com/AMDL-Web/amcore-go/player"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
@@ -555,15 +556,15 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 }
 
 func TestSoundCheckGain(t *testing.T) {
-	if g := soundCheckGain(&amhelper.Loudness{LKFS: -10, Peak: 0.8}, false); g != 1 {
+	if g := engine.SoundCheckGain(&amhelper.Loudness{LKFS: -10, Peak: 0.8}, false); g != 1 {
 		t.Fatalf("disabled gain = %v, want 1", g)
 	}
 	// -10 LKFS -> -6 dB (~0.501)
-	if g := soundCheckGain(&amhelper.Loudness{LKFS: -10, Peak: 0.8}, true); math.Abs(g-math.Pow(10, -6.0/20)) > 1e-6 {
+	if g := engine.SoundCheckGain(&amhelper.Loudness{LKFS: -10, Peak: 0.8}, true); math.Abs(g-math.Pow(10, -6.0/20)) > 1e-6 {
 		t.Fatalf("loud track gain = %v", g)
 	}
 	// -22 LKFS (+6 dB = 1.995x) clamped by peak 0.9 -> 1/0.9 (~1.111)
-	if g := soundCheckGain(&amhelper.Loudness{LKFS: -22, Peak: 0.9}, true); math.Abs(g-1.0/0.9) > 1e-6 {
+	if g := engine.SoundCheckGain(&amhelper.Loudness{LKFS: -22, Peak: 0.9}, true); math.Abs(g-1.0/0.9) > 1e-6 {
 		t.Fatalf("peak-limited gain = %v, want %v", g, 1.0/0.9)
 	}
 }

@@ -118,7 +118,7 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 func (s *remoteServer) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
-		s.engine.close()
+		s.engine.Close()
 		s.loopback.close()
 		s.wrapper.close()
 	})
@@ -227,7 +227,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 	case "prefetch":
 		return s.handlePrefetch(raw)
 	case "pause":
-		trackID, pos, dur, was := s.engine.pause()
+		trackID, pos, dur, was := pauseEngine(s.engine)
 		return map[string]any{
 			"trackId":    trackID,
 			"position":   pos,
@@ -235,7 +235,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"wasPlaying": was,
 		}, nil
 	case "resume":
-		trackID, pos, dur, err := s.engine.resume()
+		trackID, pos, dur, err := resumeEngine(s.engine)
 		if err != nil {
 			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
 		}
@@ -251,7 +251,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		if err := decodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		trackID, from, pos, dur, playing, err := s.engine.seek(p.Position)
+		trackID, from, pos, dur, playing, err := seekEngine(s.engine, p.Position)
 		if err != nil {
 			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
 		}
@@ -269,10 +269,10 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		if err := decodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		vol := s.engine.setVolume(p.Percent)
+		vol := setVolumePercent(s.engine, p.Percent)
 		return map[string]any{"volume": vol}, nil
 	case "state":
-		return s.engine.state(), nil
+		return playbackState(s.engine), nil
 	case "devices":
 		return map[string]any{
 			"devices": []map[string]any{
@@ -404,7 +404,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	if p.MatchSampleRate != nil {
 		msr = *p.MatchSampleRate
 	}
-	s.engine.configure(sc, msr)
+	s.engine.Configure(sc, msr)
 
 	if err := s.wrapper.configure(p.DataDir, p.PluginDir, p.WrapperMode, p.WrapperURL, p.WrapperKey); err != nil {
 		return nil, &rpcError{Code: "setup", Message: err.Error()}
@@ -462,7 +462,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	if p.TrackID == "" {
 		return nil, &rpcError{Code: "unavailable", Message: "trackId is required"}
 	}
-	if !s.engine.beginGeneration(p.Generation) {
+	if !s.engine.BeginGeneration(p.Generation) {
 		return nil, &rpcError{Code: "unavailable", Message: "play superseded by newer generation"}
 	}
 
@@ -474,7 +474,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 
-	h := s.engine.claimAhead(key)
+	h := s.engine.ClaimAhead(key)
 	if h == nil {
 		var err error
 		h, err = s.prepareHandle(s.ctx, p, quality, false)
@@ -482,11 +482,11 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	if !s.engine.isGenerationCurrent(p.Generation) {
-		h.close()
+	if !s.engine.IsGenerationCurrent(p.Generation) {
+		h.Close()
 		return nil, &rpcError{Code: "unavailable", Message: "play superseded by newer generation"}
 	}
-	prevID, prevPos, wasPlaying, pos, dur, err := s.engine.activate(h, p.Position, p.Generation)
+	prevID, prevPos, wasPlaying, pos, dur, err := activate(s.engine, h, p.Position, p.Generation)
 	if err != nil {
 		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
 	}
@@ -497,7 +497,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 		"prevTrackId":  prevID,
 		"prevPosition": prevPos,
 		"wasPlaying":   wasPlaying,
-		"format":       h.format,
+		"format":       h.Format,
 	}, nil
 }
 
@@ -515,23 +515,13 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 		quality = s.audioQuality
 		s.cfgMu.Unlock()
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	s.engine.resetAheadCancel(cancel)
-
+	done := s.engine.Prefetch(s.ctx, func(ctx context.Context) (*trackHandle, error) {
+		return s.prepareHandle(ctx, p, quality, true)
+	})
 	go func() {
-		defer cancel()
-		h, err := s.prepareHandle(ctx, p, quality, true)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				log.Printf("prefetch %s: %v", p.TrackID, err)
-			}
-			return
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("prefetch %s: %v", p.TrackID, err)
 		}
-		if ctx.Err() != nil {
-			h.close()
-			return
-		}
-		s.engine.storeAhead(h)
 	}()
 	return map[string]any{"ok": true}, nil
 }
@@ -640,7 +630,7 @@ func (s *remoteServer) prepareWrapperTrack(ctx context.Context, p streamParams, 
 		SampleRate: prep.SampleRate,
 		BitDepth:   prep.BitDepth,
 	}
-	return s.engine.openStream(ctx, key, p.TrackID, songURL, nil, p.Duration, prep.Loudness, fmtInfo)
+	return openStream(s.engine, ctx, key, p.TrackID, songURL, nil, p.Duration, prep.Loudness, fmtInfo)
 }
 
 func (s *remoteServer) prepareAACTrack(ctx context.Context, p streamParams, key string) (*trackHandle, error) {
@@ -649,7 +639,7 @@ func (s *remoteServer) prepareAACTrack(ctx context.Context, p streamParams, key 
 	}
 	// If no key is provided, stream the unencrypted .m4a directly (also used in unit tests).
 	if strings.TrimSpace(p.AACKeyHex) == "" {
-		return s.engine.openStream(ctx, key, p.TrackID, p.AACURL, nil, p.Duration, nil, audioFormat{
+		return openStream(s.engine, ctx, key, p.TrackID, p.AACURL, nil, p.Duration, nil, audioFormat{
 			Codec: "aac",
 		})
 	}
@@ -683,7 +673,7 @@ func (s *remoteServer) prepareAACTrack(ctx context.Context, p streamParams, key 
 	_ = json.Unmarshal(body, &reg)
 
 	streamURL := base + "/aac/" + url.PathEscape(id) + ".m4a"
-	return s.engine.openStream(ctx, key, p.TrackID, streamURL, nil, p.Duration, reg.Loudness, audioFormat{
+	return openStream(s.engine, ctx, key, p.TrackID, streamURL, nil, p.Duration, reg.Loudness, audioFormat{
 		Codec: "aac",
 	})
 }
@@ -694,7 +684,7 @@ func (s *remoteServer) prepareUploadTrack(ctx context.Context, p streamParams, k
 	}
 	if strings.TrimSpace(p.UploadCookies) != "" {
 		hdr := http.Header{"Cookie": {p.UploadCookies}}
-		return s.engine.openStream(ctx, key, p.TrackID, p.UploadURL, hdr, p.Duration, nil, audioFormat{Codec: "aac"})
+		return openStream(s.engine, ctx, key, p.TrackID, p.UploadURL, hdr, p.Duration, nil, audioFormat{Codec: "aac"})
 	}
 	base, err := s.wrapper.amhelperBase()
 	if err != nil {
@@ -715,11 +705,11 @@ func (s *remoteServer) prepareUploadTrack(ctx context.Context, p streamParams, k
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
 		// Fall back to direct streaming if uploadUrl is a non-blobstore URL (e.g. local test server).
-		return s.engine.openStream(ctx, key, p.TrackID, p.UploadURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
+		return openStream(s.engine, ctx, key, p.TrackID, p.UploadURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
 	}
 	_ = body
 	streamURL := base + "/upload/" + url.PathEscape(id) + ".m4a"
-	return s.engine.openStream(ctx, key, p.TrackID, streamURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
+	return openStream(s.engine, ctx, key, p.TrackID, streamURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
 }
 
 func (s *remoteServer) handleWidevineChallenge(raw json.RawMessage) (any, error) {

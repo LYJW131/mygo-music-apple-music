@@ -2,9 +2,9 @@
 
 A [MyGo Music](https://github.com/egoist/mygo-music) plugin: Apple Music's catalog, the listener's library and whole
 songs as 256 kbps AAC, through the music.apple.com web player's API. Widevine keys come from a CDM written here in
-TypeScript (`src/widevine/`); `amhelper`, a Go program shipped in the plugin (`helper/`), decrypts, and MyGo (0.1.21
-on) plays the fragmented MP4 it serves itself. ffmpeg does instead only where the zip has no amhelper. Lossless (ALAC)
-goes through the listener's wrapper-manager and amhelper. The plugin spec is MyGo Music's README ("Plugins") and
+TypeScript (`src/widevine/`); `amhelper`, a Go program shipped in the plugin (`helper/`), decrypts and plays through
+the remote playback engine in `bin/amhelper --remote`. Lossless (ALAC) goes through the listener's wrapper-manager
+and amhelper. The plugin spec is MyGo Music's README ("Plugins") and
 `internal/plugin/*.go`.
 
 ## Commands
@@ -63,15 +63,11 @@ and tests amhelper.
 - Sound Check: `soundcheck.ts` turns the loudness amhelper reads from each file's header (`helper/loudness.go`, the
   `tlou` box: LKFS and true peak) into the stream's `gain` and `peak` for MyGo's player (`10^((gain+4)/20)`, capped at
   `1/peak`), bringing songs to -16 LKFS: `gain = -20 - LKFS`, the peak given only for a lift.
-- `helper/`: `main.go` routes, `aac.go` the AAC (CENC, AES-CTR with each sample's IV from `senc`, and an edit list that
-  skips the encoder's 2112 frames of priming), `cover.go` playlist covers (JPEG, shrunk to 600 wide), `upload.go` uploaded songs (6 connections
-  at once, the last 20 kept), `loudness.go` the `tlou` box, `account.go` an account's token (`/status`'s instances, then
-  `/token?instance=`; neither waits behind songs), `wrapper.go` the
-  wrapper client (one request at a time, `queue.go` puts played songs
-  before ones prepared ahead), `hls.go` playlists, `mp4.go` decrypts Apple's 15 s fragments into ~1 s ones as they
-  arrive, `alac.go` checks a key's first samples look like ALAC (a wrong template gives noise, not an error),
-  `store.go` the disk cache (templates and tracks ≤2000 each, tracks a week; a bad template or a 404 media file is fetched again).
-  `internal/fairplay` is amdl's Temari port, copied; change it there first.
+- `helper/`: `main.go` the legacy loopback proxy and `--remote` entrypoint, `remote.go` the JSONL RPC control
+  plane and stream preparation through `amcore-go`, `player.go` the playback protocol's unit conversion over
+  `github.com/AMDL-Web/amcore-go/player` (progressive download, ALAC/AAC-LC/HE-AAC decoding, prefetch, Sound Check,
+  volume and sample-rate matching), and `cmd/fakeapple` a test double for a wrapper and Apple's CDN. Decryption,
+  HLS, wrapper access and the legacy proxy routes live in `github.com/AMDL-Web/amcore-go` and its `amhelper` package.
 - Library ahead: `index.ts` wraps every export in `foreground` (`background.ts`), and `warmup.ts` fetches favorites,
   saved albums, stations, recently added and the 20 playlists changed last, one request at a time, pausing while the
   app asks for anything and a second after. Answers are `kept`: a library playlist until its `lastModifiedDate`

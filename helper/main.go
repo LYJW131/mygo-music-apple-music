@@ -3,7 +3,7 @@
 //
 // In --remote mode it speaks line-framed JSONL over stdin/stdout, decodes and
 // plays FairPlay ALAC/Atmos, Widevine AAC-LC, and uploaded M4A tracks in-process
-// via helper/internal/audio (CGO_ENABLED=0), manages either a remote wrapper or
+// via amcore-go's player/audio (CGO_ENABLED=0), manages either a remote wrapper or
 // a local macOS Virtualization.framework amdl-vz runner, and serves a one-time
 // loopback 2FA sign-in page plus cached playlist covers.
 //
@@ -23,7 +23,7 @@ import (
 	"syscall"
 
 	"github.com/AMDL-Web/amcore-go/amhelper"
-	"github.com/LYJW131/mygo-music-apple-music/helper/internal/audio"
+	"github.com/AMDL-Web/amcore-go/player/audio"
 )
 
 func main() {

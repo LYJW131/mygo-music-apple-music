@@ -10,6 +10,7 @@ require (
 )
 
 require (
+	github.com/AMDL-Web/amcore-go/player v0.1.0
 	github.com/tphakala/go-aac v0.7.1 // indirect
 	github.com/tphakala/simd v1.11.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect

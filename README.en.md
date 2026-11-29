@@ -110,7 +110,7 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 | --------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------ | ------------------------ |
 | 256 kbps AAC                                  | ✅                                             | ✅                                                     |                          |
 | Lossless and Hi-Res Lossless (with a wrapper) | ✅ two levels, chosen in the plugin's settings | ✅ two levels                                          |                          |
-| High Efficiency (HE-AAC, 64 kbps)             | ❌                                             | ✅                                                     | Audio formats            |
+| High Efficiency (HE-AAC, 64 kbps)             | ✅                                             | ✅                                                     |                          |
 | Dolby Atmos for headphones or speakers        | ❌                                             | ✅                                                     | Audio formats            |
 | Songs you uploaded                            | ✅                                             | ✅                                                     |                          |
 | Even Out Loudness                             | ✅                                             | ✅                                                     |                          |
@@ -177,9 +177,8 @@ things the plugin left out, but things the interface doesn't give it yet:
 - **Settings have no lists**: from MyGo Music 0.1.23 a setting can be a switch or a menu (the lossless levels are
   one), but a menu's choices are written into the plugin ahead of time: there is no list that could show the accounts
   a wrapper holds, so switching accounts still means typing an Apple ID.
-- **Audio formats**: AAC is decoded as AAC-LC only, so Apple's High Efficiency (HE-AAC) can't play; there is no decoder for
-  Dolby Atmos (EC-3); a stream has no
-  sample rate or bit depth to say, and nowhere in the interface to show a quality.
+- **Audio formats**: there is no decoder for Dolby Atmos (EC-3); a stream has no sample rate or bit depth to say,
+  and nowhere in the interface to show a quality.
 - **Lyrics**: of lyrics without any timing, MyGo Music drops LRC lines without a time, and lines all at 0 stay on the
   last one.
 - **Autoplay**: once the queue ends, the app asks the plugin for nothing more (only stations do), so there's no

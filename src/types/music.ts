@@ -118,3 +118,18 @@ export interface LyricLine {
 export interface Lyrics {
   lines: LyricLine[];
 }
+
+export interface Device {
+  id: string;
+  name: string;
+  active?: boolean;
+}
+
+export interface RemoteState {
+  playing: boolean;
+  trackId?: string;
+  position: number;
+  duration: number;
+  volume: number;
+  device?: string;
+}

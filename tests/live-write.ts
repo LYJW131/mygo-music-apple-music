@@ -41,7 +41,7 @@ const { playlist } = await import("../src/pages.ts");
 const { search } = await import("../src/search.ts");
 const { songID } = await import("../src/models.ts");
 const { album } = await import("../src/pages.ts");
-const { played } = await import("../src/activity.ts");
+const { onEnd, onStart } = await import("../src/activity.ts");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Asks Apple every 10 s, for up to 3 minutes, until ok says it has caught up. */
@@ -120,8 +120,9 @@ const from = albums.albums!.find((a) => a.id !== before && /^\d+$/.test(a.id))!;
 const page = await album({ id: from.id });
 const [one, two] = page.tracks.filter((x) => !x.unavailable);
 console.log("album", from.id, "songs", one.id, two.id, "Recently Played first before:", before ?? "none");
-await played({ id: one.id });
+await onStart(one.id, 0, one.duration);
 await sleep(5000);
-await played({ id: two.id });
+await onEnd(one.id, 5000, "next", one.duration);
+await onStart(two.id, 0, two.duration);
 await waitFor("the album first in Recently Played", async () => (await recentFirst()) === from.id);
 process.exit(0);

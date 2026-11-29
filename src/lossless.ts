@@ -1,40 +1,22 @@
-// Lossless: Apple's ALAC, up to 24-bit/192 kHz, when the app's quality is
-// Lossless and the listener has a wrapper. The wrapper, a wrapper-manager
-// holding their Apple Music account, gives the playlist and the FairPlay key
-// templates; amhelper (amhelper.ts) fetches the audio from Apple, decrypts it
-// and serves it on this machine as a fragmented MP4 the app plays as it
-// comes. Without a wrapper, or for a song it can't play, the song plays as
-// AAC.
+// Lossless, Dolby Atmos, and HE-AAC metadata & wrapper waking.
+// Tracks each catalog song's audioTraits and extendedAssetUrls.enhancedHls so
+// playback can pass the catalog master playlist straight to amhelper without an
+// extra round-trip, and fall back to AAC immediately for non-lossless songs.
 
-import { hasWrapper, helperBase, helperMissing, warmHelper } from "./amhelper.ts";
-import { catalog, first, query } from "./api.ts";
-import { soundCheck, type Loudness } from "./soundcheck.ts";
+import { type AudioQuality, currentAudioQuality, hasWrapper, helperMissing, rpc, warmHelper } from "./amhelper.ts";
+import { catalog, first } from "./api.ts";
 import type { Attributes } from "./types/apple.ts";
-import type { Stream } from "./types/music.ts";
 
 export { hasWrapper };
 
-interface Quality {
-  sampleRate: number;
-  bitDepth: number;
-  bandwidth: number;
-}
-
-// Which songs are lossless, and where their master playlist is, as the
-// catalog says: noted from every page of songs, which come with both, so that
-// a song played doesn't wait to be looked up. Following amdl, a song that
-// isn't lossless plays as AAC without asking the wrapper anything; a lossless
-// one starts from the catalog's playlist, so the wrapper is asked for its keys
-// only; and a Hi-Res one from the wrapper's own, as the catalog's sometimes
-// leaves out the 88.2, 96 and 192 kHz ALAC.
-
-interface Audio {
+export interface AudioInfo {
   lossless: boolean;
   hiRes: boolean;
+  atmos: boolean;
   master?: string;
 }
 
-const audio = new Map<string, Audio>();
+const audio = new Map<string, AudioInfo>();
 const AUDIO_MOST = 5000;
 
 /** Notes what a catalog song says of its audio. */
@@ -44,6 +26,7 @@ export function noteAudio(id: string, a: Attributes): void {
   audio.set(id, {
     lossless: a.audioTraits.includes("lossless"),
     hiRes: a.audioTraits.includes("hi-res-lossless"),
+    atmos: a.audioTraits.includes("atmos"),
     master: a.extendedAssetUrls?.enhancedHls,
   });
   if (audio.size > AUDIO_MOST) audio.delete(audio.keys().next().value!);
@@ -51,8 +34,7 @@ export function noteAudio(id: string, a: Attributes): void {
 
 /**
  * Learns what the catalog says of these songs' audio, in one request for up
- * to 300: songs a page lists from the library come without it, and asking
- * for one as it's played costs it most of a second.
+ * to 300: songs a page lists from the library come without it.
  */
 export async function learnAudio(ids: string[]): Promise<void> {
   const missing = [...new Set(ids)].filter((id) => !audio.has(id));
@@ -65,7 +47,7 @@ export async function learnAudio(ids: string[]): Promise<void> {
   }
 }
 
-async function audioOf(id: string): Promise<Audio | null> {
+export async function audioOf(id: string): Promise<AudioInfo | null> {
   if (!audio.has(id)) {
     const song = first(await catalog(`/songs/${id}`, { "fields[songs]": "audioTraits,extendedAssetUrls" }));
     if (song?.attributes) noteAudio(id, song.attributes);
@@ -73,174 +55,38 @@ async function audioOf(id: string): Promise<Audio | null> {
   return audio.get(id) ?? null;
 }
 
-// The Lossless Quality setting: empty for the best there is, Hi-Res Lossless
-// where a song has it, and "lossless" for Apple's Lossless level, at most
-// 24-bit/48 kHz. MyGo Music from 0.1.23 shows it as a menu; before, it is a
-// text field the listener types the word in, so it's read loosely.
-export const losslessOnly = (): boolean => /^lossless$/i.test(host.setting("losslessQuality").trim());
-
-/** How amhelper is to find the song's playlist, and the most it is to take from it. */
-function playlistQuery(a: Audio | null): string {
-  const only = losslessOnly();
-  return query({
-    master: a?.master,
-    // The wrapper's own playlist is only for the rates the catalog's may leave out, all above 48 kHz.
-    device: a?.master && a.hiRes && !only ? 1 : undefined,
-    maxRate: only ? 48000 : undefined,
-    maxBits: only ? 24 : undefined,
-  });
+export interface QualitySpec {
+  codec: string;
+  maxRate: number;
+  maxBits: number;
 }
 
-// Whether a song was worked out at the level the setting now asks for.
-const levelOf = (q: Known): boolean => /[?&]maxRate=/.test(q.query);
+export function qualitySpec(quality: AudioQuality = currentAudioQuality()): QualitySpec {
+  switch (quality) {
+    case "hires":
+      return { codec: "alac", maxRate: 192000, maxBits: 24 };
+    case "lossless":
+      return { codec: "alac", maxRate: 48000, maxBits: 24 };
+    case "atmos-headphones":
+      return { codec: "aac-binaural", maxRate: 0, maxBits: 0 };
+    case "atmos-speakers":
+      return { codec: "aac-downmix", maxRate: 0, maxBits: 0 };
+    case "efficient":
+      return { codec: "he", maxRate: 0, maxBits: 0 };
+    case "high":
+    default:
+      return { codec: "aac", maxRate: 0, maxBits: 0 };
+  }
+}
 
-/**
- * The Lossless Quality setting changed: what was worked out is forgotten,
- * as a song's ALAC at one level isn't its ALAC at the other, and one with
- * none at 48 kHz or less may have some above.
- */
+/** Whether the selected audio quality uses FairPlay HLS via the wrapper. */
+export function wantsFairPlay(quality: AudioQuality = currentAudioQuality()): boolean {
+  return quality !== "high";
+}
+
+/** Clears cached audio hints when playback settings change. */
 export function forgetLossless(): void {
-  loadKnown();
-  known.clear();
-  found.clear();
-  kept = {};
-  saveKnown();
-}
-
-// What prepare found, so that a song is asked about once: its quality and
-// how it was found, or null when it has no ALAC.
-interface Known extends Quality {
-  query: string;
-  /** What the file's header says, for Sound Check; songs kept from before it was read lack it. */
-  loudness?: Loudness;
-}
-const known = new Map<string, Known | null>();
-// known is kept in host.storage ("lossless") for a week, as amhelper keeps
-// what it worked out: a song played since the app started is ready at once.
-const KNOWN_DAYS = 7;
-interface Kept {
-  q: Known | null;
-  at: number;
-}
-let kept: Record<string, Kept> | null = null;
-let saving: ReturnType<typeof setTimeout> | null = null;
-
-function loadKnown(): void {
-  if (kept) return;
-  kept = {};
-  const now = Date.now();
-  const stored = host.storage.get<Record<string, Kept>>("lossless") ?? {};
-  for (const [id, k] of Object.entries(stored)) {
-    if (now - k.at < KNOWN_DAYS * 86400e3) {
-      kept[id] = k;
-      known.set(id, k.q);
-    }
-  }
-}
-
-function saveKnown(): void {
-  if (saving) return;
-  saving = setTimeout(() => {
-    saving = null;
-    host.storage.set("lossless", kept);
-  }, 3000);
-}
-// A song being worked out, and whether ahead of its playing.
-const preparing = new Map<string, { job: Promise<Known | null>; ahead: boolean }>();
-const KNOWN_MOST = 2000;
-
-/** Whether the song is ready to play lossless, has none, or is being asked about. */
-export const preparedOrPreparing = (id: string): boolean => {
-  loadKnown();
-  return known.has(id) || preparing.has(id);
-};
-
-/**
- * Asks amhelper to work the song out: its ALAC and the keys, which take the
- * wrapper a second or two. null when the song has no ALAC. ahead, for a song
- * the listener hasn't played yet, waits behind the songs they play; played
- * while it's worked out ahead, it's asked for again, which amhelper takes as
- * the same, now theirs.
- */
-export function prepare(id: string, ahead = false): Promise<Known | null> {
-  loadKnown();
-  // One kept from before its loudness was read is asked about again, for it:
-  // amhelper has its keys, and reads its playlists and its file's header.
-  const was = known.get(id);
-  // One worked out at the other level (the setting changed by a text field's
-  // host, say, between runs) is too.
-  if (known.has(id) && (was === null || (was?.loudness && levelOf(was!) === losslessOnly())))
-    return Promise.resolve(was ?? null);
-  const current = preparing.get(id);
-  if (current && (ahead || !current.ahead)) return current.job;
-  const job = (async () => {
-    const [base, a] = await Promise.all([helperBase(), audioOf(id).catch(() => null)]);
-    if (a && !a.lossless) {
-      remember(id, null);
-      return null;
-    }
-    const q = playlistQuery(a);
-    const res = await fetch(`${base}/prepare/${id}${q}${ahead ? (q ? "&" : "?") + "ahead=1" : ""}`);
-    const body = (await res.json()) as Quality & { loudness?: Loudness; code?: string; message?: string };
-    if (res.status === 404 && body.code === "noALAC") {
-      remember(id, null);
-      return null;
-    }
-    if (!res.ok) throw new Error(`amhelper: ${body.message ?? res.status}`);
-    const found: Known = {
-      sampleRate: body.sampleRate,
-      bitDepth: body.bitDepth,
-      bandwidth: body.bandwidth,
-      query: q,
-      // A file whose header didn't come plays unevened, and is asked about again next time.
-      loudness: body.loudness,
-    };
-    remember(id, found);
-    return found;
-  })();
-  const entry = { job, ahead };
-  preparing.set(id, entry);
-  job
-    .finally(() => {
-      if (preparing.get(id) === entry) preparing.delete(id);
-    })
-    .catch(() => {});
-  return job;
-}
-
-// Songs amhelper was asked to find, whose playlists it keeps.
-const found = new Set<string>();
-const FOUND_MOST = 2000;
-
-/**
- * Asks amhelper to read the song's playlists from Apple, without its keys,
- * so that when it's played only the keys are waited for. Only for a song the
- * catalog said has ALAC (learnAudio).
- */
-export async function find(id: string): Promise<void> {
-  loadKnown();
-  const a = audio.get(id);
-  if (!a?.lossless || known.has(id) || preparing.has(id) || found.has(id)) return;
-  if (found.size >= FOUND_MOST) found.clear();
-  found.add(id);
-  const base = await helperBase();
-  const q = playlistQuery(a);
-  const res = await fetch(`${base}/find/${id}${q}${q ? "&" : "?"}ahead=1`).catch(() => null);
-  await res?.body?.cancel();
-  if (!res?.ok) found.delete(id);
-}
-
-function remember(id: string, q: Known | null): void {
-  loadKnown();
-  known.delete(id);
-  known.set(id, q);
-  kept![id] = { q, at: Date.now() };
-  if (known.size > KNOWN_MOST) {
-    const oldest = known.keys().next().value!;
-    known.delete(oldest);
-    delete kept![oldest];
-  }
-  saveKnown();
+  audio.clear();
 }
 
 /** Starts amhelper ahead of the first song, if it's going to be wanted. */
@@ -248,44 +94,12 @@ export function warmLossless(): void {
   if (hasWrapper()) warmHelper();
 }
 
-// A wrapper on Cloudflare sleeps after five idle minutes, and the song that
-// wakes it waits for its container to start. So while the listener is about,
-// amhelper asks it something now and then (it knows when it last did), and
-// the first song finds it up. Not while songs play (prefetch.ts#wake): kept up
-// then, it would never sleep.
 const WAKE_EVERY = 60 * 1000;
 let wokeAt = 0;
 
-/** Wakes the wrapper ahead of the songs, if it's going to be wanted. */
+/** Wakes the remote wrapper ahead of the songs while browsing. */
 export function wakeWrapper(): void {
   if (!hasWrapper() || helperMissing() || Date.now() - wokeAt < WAKE_EVERY) return;
   wokeAt = Date.now();
-  helperBase()
-    .then((base) => fetch(`${base}/wake`, { method: "POST" }))
-    .catch(() => {});
-}
-
-/**
- * The song as ALAC, or null when it should play as AAC: no wrapper, no
- * amhelper for this platform, no ALAC of it, or the wrapper failing.
- */
-export async function losslessStream(id: string): Promise<Stream | null> {
-  if (!hasWrapper() || helperMissing()) return null;
-  let q: Known | null;
-  try {
-    q = await prepare(id);
-  } catch (e) {
-    if ((e as { code?: string }).code === "setup") throw e;
-    console.log(`Apple Music: playing ${id} as AAC: ${(e as Error).message}`);
-    return null;
-  }
-  if (!q) return null;
-  const base = await helperBase();
-  return {
-    url: `${base}/song/${id}.m4a${q.query}`,
-    type: "m4a",
-    quality: "lossless",
-    bitRate: q.bandwidth,
-    ...soundCheck(q.loudness),
-  };
+  void rpc("wake").catch(() => {});
 }

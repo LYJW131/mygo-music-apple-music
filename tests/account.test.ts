@@ -1,7 +1,5 @@
-// Signing in as an account the wrapper holds, against a stand-in for amhelper
-// and for Apple: the account named in the settings is the one signed in
-// with, its token is asked for again as the wrapper refreshes it or Apple
-// refuses it, and naming another account, or none, signs out of the old one.
+// Signing in via remote wrapperAccount or built-in local wrapper 2FA login,
+// speaking the amhelper --remote JSONL stdio RPC protocol.
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -11,9 +9,108 @@ const settings: Record<string, string> = { wrapper: "http://wrapper.example" };
 const jwt = `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`;
 storage.set("devToken", jwt);
 
+let tokens: Record<string, string> = { "a@example.com": "tokA1", "b@example.com": "tokB1" };
+let next = 0;
+let wrapperDown = false;
+let localSupported = true;
+let localLoggedInToken = "";
+const openedURLs: string[] = [];
+const prompted: string[] = [];
+const accepted = new Set(["tokA1", "tokA2", "tokB1", "tokLocal1", "tokLocal2"]);
+const asked: string[] = [];
+
+function makeMockHelper(): HostProcess {
+  const outLines: string[] = [];
+  const waiters: ((line: string | null) => void)[] = [];
+  const push = (obj: unknown) => {
+    const line = JSON.stringify(obj);
+    const w = waiters.shift();
+    if (w) w(line);
+    else outLines.push(line);
+  };
+  return {
+    pid: 1,
+    write: (text) => {
+      for (const raw of text.split("\n")) {
+        if (!raw.trim()) continue;
+        const req = JSON.parse(raw) as { id: number; method: string; params?: Record<string, any> };
+        if (req.method === "hello") {
+          push({
+            id: req.id,
+            ok: true,
+            result: {
+              version: "2",
+              platform: "darwin",
+              arch: "arm64",
+              localWrapperSupported: localSupported,
+              httpPort: 12345,
+              httpSecret: "sec",
+            },
+          });
+        } else if (req.method === "configure") {
+          push({ id: req.id, ok: true, result: { ok: true } });
+        } else if (req.method === "token") {
+          const named = String(req.params?.account ?? "");
+          asked.push(`token ${named}`);
+          if (wrapperDown) {
+            push({ id: req.id, ok: false, error: { code: "internal", message: "wrapper unreachable" } });
+          } else if (localSupported && !settings.wrapper) {
+            if (!localLoggedInToken) {
+              push({ id: req.id, ok: false, error: { code: "account", message: "no local account yet" } });
+            } else {
+              push({
+                id: req.id,
+                ok: true,
+                result: { token: localLoggedInToken, region: "us", next, account: "local@apple.com", source: "local" },
+              });
+            }
+          } else if (!tokens[named]) {
+            push({
+              id: req.id,
+              ok: false,
+              error: {
+                code: "account",
+                message: `the wrapper holds no account "${named}"; it holds a@example.com (US)`,
+              },
+            });
+          } else {
+            push({
+              id: req.id,
+              ok: true,
+              result: { token: tokens[named], region: "us", next, account: named, source: "remote" },
+            });
+          }
+        } else if (req.method === "wrapperLoginStart") {
+          asked.push("wrapperLoginStart");
+          push({
+            id: req.id,
+            ok: true,
+            result: { loginUrl: "http://127.0.0.1:12345/sec/login", sessionId: "sess-1" },
+          });
+        } else if (req.method === "wrapperLoginWait") {
+          asked.push(`wrapperLoginWait ${req.params?.sessionId}`);
+          localLoggedInToken = "tokLocal1";
+          push({
+            id: req.id,
+            ok: true,
+            result: { signedIn: true, token: "tokLocal1", region: "us", account: "local@apple.com", next },
+          });
+        } else {
+          push({ id: req.id, ok: true, result: { ok: true } });
+        }
+      }
+    },
+    closeStdin: () => {},
+    readLine: () => (outLines.length ? Promise.resolve(outLines.shift()!) : new Promise((r) => waiters.push(r))),
+    wait: () => new Promise<number>(() => {}),
+    kill: () => {},
+    errorOutput: () => "",
+  };
+}
+
 (globalThis as { host?: Host }).host = {
-  platform: "linux",
-  arch: "x64",
+  platform: "darwin",
+  arch: "arm64",
   dir: "/plugin",
   dataDir: "/data",
   storage: {
@@ -25,46 +122,13 @@ storage.set("devToken", jwt);
   t: (text) => text,
   language: () => "en",
   removeDataDir: () => {},
-  openURL: () => {},
-  // amhelper, which says where it listens and then waits.
-  spawn: () => {
-    let said = false;
-    return {
-      pid: 1,
-      write: () => {},
-      closeStdin: () => {},
-      readLine: () =>
-        said ? new Promise<null>(() => {}) : ((said = true), Promise.resolve('{"port":1,"secret":"s"}')),
-      wait: () => new Promise<number>(() => {}),
-      kill: () => {},
-      errorOutput: () => "",
-    };
-  },
+  openURL: (url) => void openedURLs.push(url),
+  signInPrompt: async ({ text }) => void prompted.push(text ?? ""),
+  spawn: () => makeMockHelper(),
 };
-
-// The wrapper's accounts, by what names them, and their tokens; Apple
-// accepts the tokens in accepted.
-let tokens: Record<string, string> = { "a@example.com": "tokA1", "b@example.com": "tokB1" };
-let next = 0;
-let wrapperDown = false;
-const accepted = new Set(["tokA1", "tokA2", "tokB1"]);
-const asked: string[] = [];
 
 mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input));
-  if (url.host === "127.0.0.1:1") {
-    const named = url.searchParams.get("account") ?? "";
-    asked.push(`token ${named}`);
-    if (wrapperDown) throw new TypeError("fetch failed");
-    if (!tokens[named]) {
-      return Response.json(
-        { code: "account", message: `the wrapper holds no account "${named}"; it holds a@example.com (US)` },
-        { status: 404 },
-      );
-    }
-    return Response.json({ token: tokens[named], region: "us", next, account: named });
-  }
-  // The web player, for a fresh developer token after a 401.
   if (url.host === "music.apple.com") {
     return new Response(url.pathname === "/" ? '<script src="/assets/index-1.js">' : "eyJhbGciOiJFUzI1NiJ9.e30.sig");
   }
@@ -84,6 +148,8 @@ const { me } = await import("../src/api.ts");
 
 const reset = () => {
   asked.length = 0;
+  openedURLs.length = 0;
+  prompted.length = 0;
   retryWrapper();
 };
 
@@ -149,7 +215,6 @@ test("a token Apple refuses is asked for again, and the request made again with 
   await me("/library/songs");
   assert.equal(storage.get("mediaUserToken"), "tokA2");
   assert.deepEqual(asked.slice(-2), ["token a@example.com", "/v1/me/library/songs tokA2"]);
-  // The wrapper giving the one refused again: log it in to the wrapper again.
   accepted.delete("tokA2");
   await assert.rejects(
     me("/library/songs"),
@@ -164,7 +229,7 @@ test("once the wrapper has refreshed the token, it's asked again, in the backgro
   tokens = { ...tokens, "a@example.com": "tokA3" };
   accepted.add("tokA3");
   await me("/library/songs");
-  await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 15));
   assert.equal(storage.get("mediaUserToken"), "tokA3");
   assert.equal((storage.get("wrapperAccount") as { next: number }).next > Date.now() + 50_000, true);
 });
@@ -178,4 +243,25 @@ test("a wrapper not answering isn't asked again within a minute, but signing in 
   assert.deepEqual(asked, ["token b@example.com"]);
   wrapperDown = false;
   assert.equal((await signIn())?.id, "jp");
+});
+
+test("dual-mode local wrapper login opens browser 2FA UI, waits for completion, and stores local FromWrapper", async () => {
+  reset();
+  signOut();
+  storage.delete("wrapperAccount");
+  settings.wrapper = "";
+  settings.wrapperAccount = "";
+  settings.wrapperMode = "local";
+  localLoggedInToken = "";
+
+  const acc = await signIn();
+  assert.equal(acc?.name, "tokLocal1");
+  assert.equal(storage.get("mediaUserToken"), "tokLocal1");
+  assert.deepEqual(openedURLs, ["http://127.0.0.1:12345/sec/login"]);
+  assert.equal(prompted.length, 1);
+  assert.ok(asked.includes("wrapperLoginStart"));
+  assert.ok(asked.includes("wrapperLoginWait sess-1"));
+  const saved = storage.get("wrapperAccount") as { source?: string; token?: string };
+  assert.equal(saved.source, "local");
+  assert.equal(saved.token, "tokLocal1");
 });

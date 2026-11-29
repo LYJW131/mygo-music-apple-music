@@ -25,6 +25,8 @@ declare global {
     removeDataDir(name: string): void;
     /** Missing from versions of MyGo Music that can't show a sign-in page. */
     webSignIn?(options: WebSignIn): Promise<{ cookie: string }>;
+    /** Optional host prompt while browser-based sign-in finishes. */
+    signInPrompt?(options: { text?: string; url?: string }): Promise<void>;
     /** A program the process permission names, once the listener allowed it. */
     spawn(command: string, args: string[]): HostProcess;
   }

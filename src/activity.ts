@@ -1,16 +1,9 @@
 // Plays, reported to Apple as the web player at music.apple.com reports them,
 // so what's played here shows in Recently Played and counts toward Replay and
-// recommendations. Its MusicKit posts each event to Apple's activity service
-// as it happens, one to a request and in order, with the fields its web app
-// gives one and no others, among them the album or playlist the song is
-// played from: that is what Recently Played lists. MyGo doesn't say where a
-// song is played from, so it's guessed: the album or playlist of the page last
-// opened that has the song (prefetch.ts), or none. MyGo only says when a song
-// starts, so a song's end
-// goes just before the next one's start, timed by the clock: a pause counts as
-// playing, up to the song's length. Pauses, seeking and the app quitting
-// aren't said, and aren't reported. The listener stops it with "off" in the
-// plugin's Use Listening History setting.
+// recommendations. Ported from Ringo's MusicKit activity state machine: tracks
+// exact start, pause (3), resume, scrub begin/end (12/13), skip forward (2),
+// skip backward (14), changed item (5), and natural end (7) events driven by
+// the remote playback engine.
 
 import { catalog, first, request, storefront } from "./api.ts";
 import { UA } from "./constants.ts";
@@ -21,27 +14,36 @@ import { isCatalogID } from "./util.ts";
 const ACTIVITY = "https://universal-activity-service.itunes.apple.com/play";
 
 // MusicKit's codes: an event is a start or an end, and an end has a reason.
-const PLAY_END = 0;
-const PLAY_START = 1;
-const TRACK_SKIPPED_FORWARDS = 2;
-const CHANGED_ITEM = 5;
-const NATURAL_END_OF_TRACK = 7;
+export const PLAY_END = 0;
+export const PLAY_START = 1;
+
+export const END_OTHER = 1;
+export const END_SKIPPED_FORWARDS = 2;
+export const END_PAUSED = 3;
+export const END_CHANGED_ITEM = 5;
+export const END_NATURAL_END = 7;
+export const END_SCRUB_BEGIN = 12;
+export const END_SCRUB_END = 13;
+export const END_SKIPPED_BACKWARDS = 14;
+export const END_EXITED = 17;
+
 const ITUNES_STORE_CONTENT = 1;
-// What the web player says it is, among MusicKit's source types.
 const WEB_APP = 16;
-// What a start says of why it began: its container isn't the one played
-// before, or nothing is known.
 const HINT_NOT_SPECIFIED = 0;
 const HINT_CONTAINER_CHANGED = 1;
-// What MusicKit names where a song was started when it has no container.
 const DEFAULT_FEATURE = "music_kit-integration";
-// The web player's version, as its script said on 2026-11-10, and the
-// system and machine its MusicKit reads from Safari on a Mac.
 const BUILD = "AppleMusic/1.0 macOS/10.15.7 model/MacIntel build/2644.9.0-external";
-// How the player is set to play, in MusicKit's numbers, 0 being unknown,
-// which MusicKit sends when it isn't told: MyGo doesn't say whether it
-// shuffles or repeats.
 const PLAY_MODE = { "auto-play-mode": 0, "repeat-play-mode": 0, "shuffle-play-mode": 0 };
+
+export type EndReason = "natural" | "next" | "prev" | "changed" | "other";
+
+const END_REASON_CODES: Record<EndReason, number> = {
+  natural: END_NATURAL_END,
+  next: END_SKIPPED_FORWARDS,
+  prev: END_SKIPPED_BACKWARDS,
+  changed: END_CHANGED_ITEM,
+  other: END_OTHER,
+};
 
 // Songs' lengths, from the pages they were listed on, as MyGo passes only an ID.
 const durations = new Map<string, number>();
@@ -53,6 +55,10 @@ export function noteDuration(id: string, ms: number | undefined): void {
   if (durations.size > 3000) durations.delete(durations.keys().next().value!);
 }
 
+export function knownDuration(id: string): number {
+  return durations.get(id) ?? 0;
+}
+
 /** Whether plays are reported: unless the setting says off. */
 export const reporting = (): boolean => !/^(off|no|false|0)$/i.test(host.setting("listeningHistory").trim());
 
@@ -61,32 +67,48 @@ function persistentID(): string {
   return Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 }
 
-interface Playing {
+/** Position rounded down to whole seconds in ms, as MusicKit expects. */
+const whole = (ms: number): number => Math.floor(Math.max(0, ms) / 1000) * 1000;
+
+export const sameOrigin = (a: Origin | undefined, b: Origin | undefined): boolean =>
+  JSON.stringify(a?.ids ?? null) === JSON.stringify(b?.ids ?? null);
+
+interface Told {
   id: string;
-  started: number;
+  playing: boolean;
+  pos: number;
   origin?: Origin;
+  duration: number;
 }
 
-/** An event to send, with what was true as it happened. */
 interface PlayEvent {
   type: number;
   song: string;
-  /** When it happened, as Date.now(). */
   at: number;
+  token: string;
+  duration: number;
   origin?: Origin;
-  /** For an end: how long the song played, by the clock. */
-  played?: number;
-  /** For an end: the next song is played from another container. */
-  changed?: boolean;
-  /** For a start. */
+  start: number;
+  end?: number;
+  reason?: number;
   hint?: number;
 }
 
-let playing: Playing | null = null;
+let reported: Told = { id: "", playing: false, pos: 0, duration: 0 };
+let hasLastOrigin = false;
+let lastOrigin: Origin | undefined;
+
 const outbox: PlayEvent[] = [];
 let sending: Promise<void> | null = null;
 
-/** A song's length: as listed, or from the catalog, for one MyGo plays without listing it first, as after a restart. */
+/** Resets local reporting state (e.g. on sign-out or tests). */
+export function resetActivity(): void {
+  reported = { id: "", playing: false, pos: 0, duration: 0 };
+  hasLastOrigin = false;
+  lastOrigin = undefined;
+}
+
+/** A song's length: as listed, or from the catalog, for one MyGo plays without listing it first. */
 async function lengthOf(id: string): Promise<number> {
   const known = durations.get(id);
   if (known) return known;
@@ -99,13 +121,12 @@ async function lengthOf(id: string): Promise<number> {
   }
 }
 
-/** The event as Apple has it. */
 async function body(e: PlayEvent): Promise<Record<string, unknown>> {
-  const duration = await lengthOf(e.song);
+  const duration = e.duration > 0 ? e.duration : await lengthOf(e.song);
   const out: Record<string, unknown> = {
     "build-version": BUILD,
     "developer-token": await developerToken(),
-    "user-token": userToken(),
+    "user-token": e.token,
     "user-agent": UA,
     "event-type": e.type,
     type: ITUNES_STORE_CONTENT,
@@ -124,24 +145,20 @@ async function body(e: PlayEvent): Promise<Record<string, unknown>> {
     "store-front": await storefront(),
     offline: false,
     "utc-offset-in-seconds": -new Date().getTimezoneOffset() * 60,
-    "start-position-in-milliseconds": 0,
+    "start-position-in-milliseconds": e.start,
   };
   if (e.origin) out["container-ids"] = e.origin.ids;
   if (e.type === PLAY_START) {
     out["event-reason-hint-type"] = e.hint ?? HINT_NOT_SPECIFIED;
   } else {
-    // MusicKit's positions are in whole seconds, but for a song played out.
-    const played = e.played ?? 0;
-    const whole = duration > 0 && played >= duration - 2000;
-    out["end-position-in-milliseconds"] = whole ? duration : Math.floor(played / 1000) * 1000;
-    out["end-reason-type"] = whole ? NATURAL_END_OF_TRACK : e.changed ? CHANGED_ITEM : TRACK_SKIPPED_FORWARDS;
+    const endPos = e.end ?? 0;
+    out["end-position-in-milliseconds"] = duration > 0 ? Math.min(endPos, duration) : endPos;
+    out["end-reason-type"] = e.reason ?? END_OTHER;
   }
-  // How long ago it happened, which it was a moment ago when MusicKit sends it.
   out["milliseconds-since-play"] = Math.max(Date.now() - e.at, 0);
   return out;
 }
 
-/** Sends what's queued, one event to a request, in order. Those that fail are dropped, as the web player's are. */
 function drain(): Promise<void> {
   sending ??= (async () => {
     try {
@@ -160,35 +177,149 @@ function drain(): Promise<void> {
   return sending;
 }
 
-const sameOrigin = (a: Origin | undefined, b: Origin | undefined): boolean =>
-  JSON.stringify(a?.ids ?? null) === JSON.stringify(b?.ids ?? null);
-
-/** MyGo's word that a song started playing. Answers once what it said is sent. */
-export async function played({ id }: { id: string }): Promise<void> {
-  const now = Date.now();
-  // The song playing is swapped before anything is waited on, so plays that
-  // come close together each end the one just before them.
-  const before = playing;
-  const on = signedIn() && reporting();
-  const song = on && isCatalogID(id) ? { id, started: now, origin: originOf(id) } : null;
-  playing = song;
-  if (!on) return;
-  const changed = !!song?.origin && !sameOrigin(song.origin, before?.origin);
-  if (before) {
-    outbox.push({
-      type: PLAY_END,
-      song: before.id,
-      at: now,
-      origin: before.origin,
-      played: now - before.started,
-      changed,
-    });
-  }
-  if (song) {
-    const hint = changed ? HINT_CONTAINER_CHANGED : HINT_NOT_SPECIFIED;
-    outbox.push({ type: PLAY_START, song: id, at: now, origin: song.origin, hint });
-  }
-  // A drain under way sends these too, after what came before them.
+async function flush(): Promise<void> {
   while (sending) await sending;
   if (outbox.length) await drain();
+}
+
+function enqueue(e: PlayEvent): void {
+  outbox.push(e);
+  hasLastOrigin = true;
+  lastOrigin = e.origin;
+  void drain();
+}
+
+function resolveDuration(id: string, durationMs?: number): number {
+  if (durationMs && durationMs > 0) {
+    noteDuration(id, durationMs);
+    return durationMs;
+  }
+  return durations.get(id) ?? 0;
+}
+
+/** Reports that track `id` started (or resumed) playing at `positionMs`. */
+export async function onStart(id: string, positionMs: number, durationMs?: number, resumed = false): Promise<void> {
+  const token = userToken();
+  const on = !!token && signedIn() && reporting() && isCatalogID(id);
+  if (!on) {
+    reported = { id: "", playing: false, pos: 0, duration: 0 };
+    return;
+  }
+  const duration = resolveDuration(id, durationMs);
+  const origin = originOf(id);
+  const isResume = resumed && reported.id === id && !reported.playing;
+  const hint =
+    !isResume && origin && (!hasLastOrigin || !sameOrigin(origin, lastOrigin))
+      ? HINT_CONTAINER_CHANGED
+      : HINT_NOT_SPECIFIED;
+  const pos = whole(positionMs);
+  enqueue({
+    type: PLAY_START,
+    song: id,
+    at: Date.now(),
+    token,
+    duration,
+    origin,
+    start: pos,
+    hint,
+  });
+  reported = { id, playing: true, pos, origin, duration };
+  await flush();
+}
+
+/** Reports that track `id` paused at `positionMs` (`END_PAUSED = 3`). */
+export async function onPause(id: string, positionMs: number, durationMs?: number): Promise<void> {
+  const token = userToken();
+  if (!token || !reporting() || !isCatalogID(id)) {
+    reported = { id: "", playing: false, pos: 0, duration: 0 };
+    return;
+  }
+  if (reported.id !== id || !reported.playing) return;
+  const duration = resolveDuration(id, durationMs || reported.duration);
+  const end = whole(positionMs);
+  enqueue({
+    type: PLAY_END,
+    song: id,
+    at: Date.now(),
+    token,
+    duration,
+    origin: reported.origin,
+    start: reported.pos,
+    end,
+    reason: END_PAUSED,
+  });
+  reported = { ...reported, playing: false, pos: end, duration };
+  await flush();
+}
+
+/** Reports that track `id` resumed playing at `positionMs`. */
+export async function onResume(id: string, positionMs: number, durationMs?: number): Promise<void> {
+  await onStart(id, positionMs, durationMs, true);
+}
+
+/** Reports that track `id` sought from `fromMs` to `toMs` (`END_SCRUB_BEGIN = 12` + `END_SCRUB_END = 13`). */
+export async function onSeek(id: string, fromMs: number, toMs: number, durationMs?: number): Promise<void> {
+  const token = userToken();
+  if (!token || !reporting() || !isCatalogID(id)) {
+    reported = { id: "", playing: false, pos: 0, duration: 0 };
+    return;
+  }
+  if (reported.id !== id || !reported.playing) return;
+  const duration = resolveDuration(id, durationMs || reported.duration);
+  const from = whole(fromMs);
+  const to = whole(toMs);
+  const now = Date.now();
+  enqueue({
+    type: PLAY_END,
+    song: id,
+    at: now,
+    token,
+    duration,
+    origin: reported.origin,
+    start: reported.pos,
+    end: from,
+    reason: END_SCRUB_BEGIN,
+  });
+  enqueue({
+    type: PLAY_END,
+    song: id,
+    at: now,
+    token,
+    duration,
+    origin: reported.origin,
+    start: from,
+    end: to,
+    reason: END_SCRUB_END,
+  });
+  reported = { ...reported, pos: to, duration };
+  await flush();
+}
+
+/** Reports that track `id` ended at `positionMs` with the given reason. */
+export async function onEnd(id: string, positionMs: number, reason: EndReason, durationMs?: number): Promise<void> {
+  const token = userToken();
+  if (!token || !reporting() || !isCatalogID(id)) {
+    reported = { id: "", playing: false, pos: 0, duration: 0 };
+    return;
+  }
+  if (reported.id !== id || !reported.playing) return;
+  const duration = resolveDuration(id, durationMs || reported.duration);
+  let end = whole(positionMs);
+  if (reason === "natural") {
+    // Natural end reports the full track length, not truncated to a whole second.
+    end = duration > 0 ? duration : Math.max(0, Math.round(positionMs));
+  }
+  enqueue({
+    type: PLAY_END,
+    song: id,
+    at: Date.now(),
+    token,
+    duration,
+    origin: reported.origin,
+    start: reported.pos,
+    end,
+    reason: END_REASON_CODES[reason],
+  });
+  reported = { ...reported, playing: false, pos: end, duration };
+  await flush();
 }

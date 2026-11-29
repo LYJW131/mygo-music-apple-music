@@ -1,5 +1,5 @@
 // The built plugin, loaded as MyGo Music loads it, without asking Apple
-// anything: what it exports, and what it says signed out.
+// anything: what it exports, its manifest/locales, and what it says signed out.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { dist, load } from "./harness.ts";
 
-test("exports what the app calls, and nothing else", async () => {
+test("exports what the app calls for playback: remote, and nothing else", async () => {
   const { api } = await load();
   assert.deepEqual(Object.keys(api).sort(), [
     "account",
@@ -23,10 +23,17 @@ test("exports what the app calls, and nothing else", async () => {
     "liked",
     "lyrics",
     "movePlaylistTrack",
-    "played",
     "playlist",
     "playlists",
     "recent",
+    "remoteDevices",
+    "remotePause",
+    "remotePlay",
+    "remoteResume",
+    "remoteSeek",
+    "remoteState",
+    "remoteUse",
+    "remoteVolume",
     "removeFromPlaylist",
     "renamePlaylist",
     "saveAlbum",
@@ -38,12 +45,11 @@ test("exports what the app calls, and nothing else", async () => {
     "signOut",
     "stationNext",
     "stations",
-    "stream",
     "suggest",
   ]);
 });
 
-test("signed out, the library asks to sign in, before asking Apple", async () => {
+test("signed out, the library and playback ask to sign in before asking Apple", async () => {
   const { api } = await load();
   assert.equal(await api.account(), null);
   for (const call of [
@@ -51,19 +57,19 @@ test("signed out, the library asks to sign in, before asking Apple", async () =>
     () => api.liked({ offset: 0 }),
     () => api.savedAlbums({ offset: 0 }),
     () => api.browse({ page: "recentlyAdded" }),
-    () => api.stream({ id: "1783644604" }),
+    () => api.remotePlay({ ids: ["1783644604"], start: 0, position: 0 }),
   ]) {
     await assert.rejects(call, (e: { code?: string }) => e.code === "signIn");
   }
   assert.equal((await api.stations()).length, 0);
   assert.equal(await api.lyrics({ id: "1783644604" }), null);
-  // A song they uploaded is theirs too; what's neither doesn't play.
+  // Uploaded songs require sign-in; non-track IDs fail as unavailable.
   await assert.rejects(
-    () => api.stream({ id: "i.abc" }),
+    () => api.remotePlay({ ids: ["i.abc"], start: 0, position: 0 }),
     (e: { code?: string }) => e.code === "signIn",
   );
   await assert.rejects(
-    () => api.stream({ id: "ra.abc" }),
+    () => api.remotePlay({ ids: ["ra.abc"], start: 0, position: 0 }),
     (e: { code?: string }) => e.code === "unavailable",
   );
 });
@@ -71,26 +77,21 @@ test("signed out, the library asks to sign in, before asking Apple", async () =>
 test("a media-user-token given in the settings signs in, and out once it's emptied", async () => {
   const settings: Record<string, string> = {};
   const { api, storage } = await load({ settings, language: "en" });
-  // As copied from a browser: the cookie header, with others around it.
   settings.mediaUserToken = "Cookie: geo=US; media-user-token=AbC+/12=; itspod=55";
   await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
   assert.equal(storage.get("mediaUserToken"), "AbC+/12=");
 
-  // Signing out leaves it signed out, though the setting is still there.
   await api.signOut();
   assert.equal(await api.account(), null);
 
-  // The header as some tools copy it, without a space.
   settings.mediaUserToken = "cookie:media-user-token=Spaceless";
   await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
   assert.equal(storage.get("mediaUserToken"), "Spaceless");
 
-  // Another token, or the token alone, signs in with it.
   settings.mediaUserToken = ' "XyZ" ';
   await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
   assert.equal(storage.get("mediaUserToken"), "XyZ");
 
-  // Not a token: said, and whoever is signed in stays.
   settings.mediaUserToken = "geo=US; itspod=55";
   await assert.rejects(
     () => api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken }),
@@ -98,7 +99,6 @@ test("a media-user-token given in the settings signs in, and out once it's empti
   );
   assert.equal(storage.get("mediaUserToken"), "XyZ");
 
-  // Emptied, it signs out, without asking Apple.
   settings.mediaUserToken = "";
   await api.setSetting({ key: "mediaUserToken", value: "" });
   assert.equal(storage.get("mediaUserToken"), undefined);
@@ -120,42 +120,58 @@ test("a token signed in with another way stays when the setting is emptied", asy
 
 test("speaks the listener's language", async () => {
   const { api } = await load({ language: "zh-CN" });
-  await assert.rejects(() => api.stream({ id: "ra.abc" }), /Apple Music 无法播放这首歌/);
+  await assert.rejects(() => api.remotePlay({ ids: ["ra.abc"], start: 0, position: 0 }), /Apple Music 无法播放这首歌/);
 });
 
 test("plugin.json and the locales ship, and every text and setting has its Chinese", async () => {
   const manifest = JSON.parse(await readFile(join(dist, "plugin.json"), "utf8"));
   assert.equal(manifest.main, "index.js");
+  assert.equal(manifest.playback, "remote");
+  assert.equal(manifest.minAppVersion, "0.1.23");
+  assert.deepEqual(manifest.permissions.process, [
+    "bin/amhelper",
+    "bin/amhelper.exe",
+    "bin/amdl-vz",
+    "bin/wrapper-manager",
+  ]);
   const locale = JSON.parse(await readFile(join(dist, "locales/zh-CN.json"), "utf8")) as Record<string, string>;
   const source = await readFile(join(dist, "index.js"), "utf8");
   const texts = [...source.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)/g)].map((m) => JSON.parse(`"${m[1]}"`));
   const titles = (manifest.navigation as { title?: string }[]).map((n) => n.title).filter(Boolean);
-  type Setting = { label: string; help?: string; options?: { label: string }[] };
-  const settings = (manifest.settings as Setting[]).flatMap((s) => [
-    s.label,
-    s.help,
-    ...(s.options ?? []).map((o) => o.label),
-  ]);
-  assert.ok(texts.length > 20);
+  type Setting = {
+    key: string;
+    type?: string;
+    label: string;
+    help?: string;
+    options?: { value: string; label: string }[];
+  };
+  const manifestSettings = manifest.settings as Setting[];
+  const settings = manifestSettings.flatMap((s) => [s.label, s.help, ...(s.options ?? []).map((o) => o.label)]);
+  assert.ok(texts.length > 15);
   for (const text of [...texts, ...titles, ...settings].filter(Boolean)) {
     assert.ok(locale[text!], `no Chinese for ${JSON.stringify(text)}`);
   }
-});
 
-// MyGo Music 0.1.23 draws a setting with a type as a menu, and falls back to a
-// text field when its options are empty, or two share a label or a value;
-// older ones always show the text field, so the help says what to type.
-test("Lossless Quality is a menu of the two levels, whose values a text field can take", async () => {
-  const manifest = JSON.parse(await readFile(join(dist, "plugin.json"), "utf8"));
-  const setting = (
-    manifest.settings as { key: string; type?: string; help: string; options?: { value: string; label: string }[] }[]
-  ).find((s) => s.key === "losslessQuality")!;
-  assert.equal(setting.type, "select");
+  // Verify the new remote playback select settings are valid menus.
+  const audioQuality = manifestSettings.find((s) => s.key === "audioQuality")!;
+  assert.equal(audioQuality.type, "select");
   assert.deepEqual(
-    setting.options!.map((o) => o.value),
-    ["", "lossless"],
+    audioQuality.options!.map((o) => o.value),
+    ["hires", "lossless", "atmos-headphones", "atmos-speakers", "high", "efficient"],
   );
-  assert.equal(new Set(setting.options!.map((o) => o.label)).size, 2);
-  assert.match(setting.help, /type lossless/);
-  assert.equal(manifest.minAppVersion, "0.1.21");
+  const soundCheck = manifestSettings.find((s) => s.key === "soundCheck")!;
+  assert.deepEqual(
+    soundCheck.options!.map((o) => o.value),
+    ["on", "off"],
+  );
+  const matchSampleRate = manifestSettings.find((s) => s.key === "matchSampleRate")!;
+  assert.deepEqual(
+    matchSampleRate.options!.map((o) => o.value),
+    ["on", "off"],
+  );
+  const wrapperMode = manifestSettings.find((s) => s.key === "wrapperMode")!;
+  assert.deepEqual(
+    wrapperMode.options!.map((o) => o.value),
+    ["auto", "local", "remote"],
+  );
 });

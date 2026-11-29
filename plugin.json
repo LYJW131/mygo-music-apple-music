@@ -1,10 +1,10 @@
 {
   "id": "apple-music",
   "name": "Apple Music",
-  "version": "0.3.5",
-  "minAppVersion": "0.1.21",
+  "version": "0.4.0",
+  "minAppVersion": "0.1.23",
   "main": "index.js",
-  "playback": "stream",
+  "playback": "remote",
   "permissions": {
     "network": [
       "music.apple.com",
@@ -14,19 +14,97 @@
       "*.itunes.apple.com",
       "*.mzstatic.com"
     ],
-    "process": ["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "bin/amhelper", "bin/amhelper.exe"]
+    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amdl-vz", "bin/wrapper-manager"]
   },
   "settings": [
     {
-      "key": "mediaUserToken",
-      "label": "Media User Token",
-      "help": "For an Apple Account that signs in with a passkey or security key, which the sign-in window can't use: sign in at music.apple.com in your browser, and paste the value of its media-user-token cookie here. Empty it to sign out, or to sign in with the window again.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
+      "key": "audioQuality",
+      "label": "Audio Quality",
+      "type": "select",
+      "options": [
+        {
+          "value": "hires",
+          "label": "Hi-Res Lossless"
+        },
+        {
+          "value": "lossless",
+          "label": "Lossless"
+        },
+        {
+          "value": "atmos-headphones",
+          "label": "Dolby Atmos (Headphones)"
+        },
+        {
+          "value": "atmos-speakers",
+          "label": "Dolby Atmos (Speakers)"
+        },
+        {
+          "value": "high",
+          "label": "High Quality (AAC 256 kbps)"
+        },
+        {
+          "value": "efficient",
+          "label": "High Efficiency (HE-AAC)"
+        }
+      ],
+      "help": "Preferred audio quality for Apple Music playback. Lossless, Hi-Res Lossless, Dolby Atmos, and HE-AAC use the local or remote wrapper and fall back to AAC 256 kbps when unavailable."
+    },
+    {
+      "key": "soundCheck",
+      "label": "Sound Check",
+      "type": "select",
+      "options": [
+        {
+          "value": "on",
+          "label": "On"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ],
+      "help": "Normalize track loudness to Apple's -16 LKFS target using track and album loudness metadata."
+    },
+    {
+      "key": "matchSampleRate",
+      "label": "Match Hardware Sample Rate",
+      "type": "select",
+      "options": [
+        {
+          "value": "on",
+          "label": "On"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ],
+      "help": "On macOS, switch the output audio device's hardware sample rate to match each lossless track without resampling."
+    },
+    {
+      "key": "wrapperMode",
+      "label": "Wrapper Mode",
+      "type": "select",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Automatic"
+        },
+        {
+          "value": "local",
+          "label": "Local (Built-in Wrapper)"
+        },
+        {
+          "value": "remote",
+          "label": "Remote Wrapper"
+        }
+      ],
+      "help": "Automatic uses the remote Wrapper Address when set, or the built-in local wrapper on supported machines."
     },
     {
       "key": "wrapper",
       "label": "Wrapper Address",
-      "help": "For lossless: the wrapper-manager that holds your Apple Music account, such as http://127.0.0.1:8080. Songs play lossless when MyGo Music's quality is Lossless, and as AAC without a wrapper.",
+      "help": "For lossless: the wrapper-manager that holds your Apple Music account, such as http://127.0.0.1:8080. Leave empty to use the built-in local wrapper where supported, or AAC without a wrapper.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#lossless"
     },
     {
@@ -35,27 +113,16 @@
       "help": "The wrapper's key (API_KEY), the same one amdl uses: for a wrapper-manager on Cloudflare, or one that faces the internet. Empty for one on this computer or your network without a key."
     },
     {
-      "key": "losslessQuality",
-      "label": "Lossless Quality",
-      "type": "select",
-      "options": [
-        {
-          "value": "",
-          "label": "Hi-Res Lossless"
-        },
-        {
-          "value": "lossless",
-          "label": "Lossless"
-        }
-      ],
-      "help": "With a wrapper, and MyGo Music's quality set to Lossless: Hi-Res Lossless plays each song at the best it has, up to 24-bit/192 kHz; Lossless keeps to 24-bit/48 kHz, which MyGo Music never has to bring down. Where this is a text field (MyGo Music before 0.1.23), leave it empty for Hi-Res Lossless, or type lossless.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#lossless"
-    },
-    {
       "key": "wrapperAccount",
       "label": "Wrapper Account",
       "help": "To sign in as an Apple Account the wrapper holds, without the sign-in window: its Apple ID as logged in to the wrapper, or a country or region code such as jp for the wrapper's account there. When the wrapper holds several accounts, each listener names their own. Empty to sign in here.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#wrapper-account"
+    },
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "help": "For an Apple Account that signs in with a passkey or security key, which the sign-in window can't use: sign in at music.apple.com in your browser, and paste the value of its media-user-token cookie here. Empty it to sign out, or to sign in with the window again.",
+      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     },
     {
       "key": "listeningHistory",

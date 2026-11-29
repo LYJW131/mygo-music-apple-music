@@ -1,58 +1,82 @@
-// Signing in as an account the listener's wrapper holds. AMDL-Web's wrapper
-// gives the media-user-token of each account it holds (GET /token) and
-// refreshes it on its own, so a listener who logged their account in to the
-// wrapper needn't sign in here too: not with the window, nor by copying the
-// token out of a browser, which an account with a passkey would need.
-//
-// A wrapper-manager holds up to ten accounts, perhaps a household's or one
-// for each region, each with its own library. Which one /token answers
-// without being told is whichever happens to come first, so the listener
-// names theirs in the Wrapper Account setting: its Apple ID, or a region
-// where the wrapper holds one. The songs played lossless are the wrapper's
-// business either way: it plays each with any account whose region has it.
-//
-// amhelper asks the wrapper, as the plugin may reach only Apple, and it
-// already holds the wrapper's address and key.
+// Signing in as an account held by either a remote AMDL-Web wrapper-manager or
+// the built-in local wrapper (amdl-vz on macOS Apple Silicon / native Linux),
+// driven over amhelper --remote JSONL RPCs (`token`, `wrapperLoginStart`,
+// `wrapperLoginWait`).
 
-import { hasWrapper, helperBase, helperMissing } from "./amhelper.ts";
-import { fail, t } from "./util.ts";
+import { currentWrapperMode, hasRemoteWrapper, helperHello, helperMissing, reconfigure, rpc } from "./amhelper.ts";
+import { codeOf, fail, t } from "./util.ts";
 
 /** What the wrapper gave, kept in host.storage ("wrapperAccount"). */
 export interface FromWrapper {
-  /** The wrapper and the account, as the settings named them when asked. */
+  /** The wrapper mode, address, and account, as named when asked. */
   of: string;
   token: string;
   /** When to ask the wrapper again, in ms. */
   next: number;
+  source?: "local" | "remote";
+}
+
+interface TokenRpcResult {
+  token?: string;
+  region?: string;
+  account?: string;
+  source?: "local" | "remote";
+  next?: number;
+}
+
+interface LoginStartResult {
+  loginUrl: string;
+  sessionId: string;
+}
+
+interface LoginWaitResult {
+  signedIn: boolean;
+  token?: string;
+  region?: string;
+  account?: string;
+  next?: number;
 }
 
 /** The account named in the settings, or "" for none. */
 export const wrapperAccount = (): string => host.setting("wrapperAccount").trim();
 
-/** The wrapper and the account named, as one, to tell when either changes. */
-export const wrapperAndAccount = (): string => `${host.setting("wrapper").trim()}\n${wrapperAccount()}`;
+/** The wrapper mode, address, and account named, as one key to detect changes. */
+export const wrapperAndAccount = (): string =>
+  `${currentWrapperMode()}\n${host.setting("wrapper").trim()}\n${wrapperAccount()}`;
 
-// Asked again a little after the wrapper refreshes the token, though not
-// within a minute, nor later than an hour: a wrapper on Cloudflare that was
-// asleep answers with a time long past. After a failure, in five minutes.
 const SOONEST = 60 * 1000;
 const LATEST = 60 * 60 * 1000;
 const RETRY = 5 * 60 * 1000;
 
-function askAt(nextRefresh: number): number {
+export function askAt(nextRefresh: number): number {
   const wait = nextRefresh * 1000 + 5000 - Date.now();
   return Date.now() + Math.min(LATEST, Math.max(SOONEST, wait || LATEST));
 }
 
-/** Asks the wrapper for the token of the account named in the settings. */
-export async function askWrapper(): Promise<FromWrapper> {
-  if (!hasWrapper()) {
+/** Whether local wrapper mode should be used for sign-in and token retrieval. */
+export async function shouldUseLocalWrapper(): Promise<boolean> {
+  const mode = currentWrapperMode();
+  if (mode === "remote") return false;
+  if (mode === "auto" && hasRemoteWrapper()) return false;
+  try {
+    const hello = await helperHello();
+    return !!hello.localWrapperSupported;
+  } catch {
+    return false;
+  }
+}
+
+/** Asks the local or remote wrapper (via amhelper) for an account's media-user-token. */
+export async function askWrapper(allowLocal = false): Promise<FromWrapper> {
+  const mode = currentWrapperMode();
+  const useLocal = allowLocal && (mode === "local" || (mode === "auto" && !hasRemoteWrapper()));
+  if (!useLocal && !hasRemoteWrapper()) {
     throw fail("setup", t("Set the Wrapper Address too, to sign in with an account the wrapper holds"));
   }
   const of = wrapperAndAccount();
-  let base: string;
+  let res: TokenRpcResult;
   try {
-    base = await helperBase();
+    res = await rpc<TokenRpcResult>("token", { account: wrapperAccount() });
   } catch (e) {
     if (helperMissing()) {
       throw fail(
@@ -60,17 +84,54 @@ export async function askWrapper(): Promise<FromWrapper> {
         t("Signing in with the wrapper needs amhelper, which the plugin for this platform lacks"),
       );
     }
+    const helperCode = (e as { helperCode?: string }).helperCode;
+    if (helperCode === "account" || (codeOf(e) === "setup" && /account/i.test((e as Error).message))) {
+      throw Object.assign(
+        fail("setup", `${t("Check the Wrapper Account in the settings")} (${(e as Error).message})`),
+        {
+          notHeld: true,
+        },
+      );
+    }
     throw e;
   }
-  const res = await fetch(`${base}/token?account=${encodeURIComponent(wrapperAccount())}`);
-  const body = (await res.json()) as { token?: string; next?: number; code?: string; message?: string };
-  if (res.status === 404 && body.code === "account") {
-    throw Object.assign(fail("setup", `${t("Check the Wrapper Account in the settings")} (${body.message})`), {
-      notHeld: true,
-    });
+  if (!res?.token) throw new Error("amhelper: wrapper returned no token");
+  return {
+    of,
+    token: res.token,
+    next: askAt(res.next ?? 0),
+    source: res.source ?? (useLocal ? "local" : "remote"),
+  };
+}
+
+/** Interactive browser + 2FA sign-in into the built-in local wrapper via amhelper. */
+export async function signInLocalWrapper(): Promise<FromWrapper> {
+  // If local wrapper already has a valid account logged in, reuse it immediately.
+  try {
+    return await askWrapper(true);
+  } catch (e) {
+    if (codeOf(e) === "unsupported") throw e;
   }
-  if (!res.ok || !body.token) throw new Error(`amhelper: ${body.message ?? res.status}`);
-  return { of, token: body.token, next: askAt(body.next ?? 0) };
+
+  const { loginUrl, sessionId } = await rpc<LoginStartResult>("wrapperLoginStart");
+  if (!loginUrl || !sessionId) throw new Error(t("Apple Music didn't sign you in"));
+
+  host.openURL(loginUrl);
+  const promptText = t("Finish signing in to Apple Music in your browser, including two-factor verification if asked.");
+  if (host.signInPrompt) {
+    void host.signInPrompt({ text: promptText, url: loginUrl }).catch(() => {});
+  }
+
+  const res = await rpc<LoginWaitResult>("wrapperLoginWait", { sessionId, timeoutMs: 300_000 }, 310_000);
+  if (!res?.signedIn || !res.token) {
+    throw new Error(t("Apple Music didn't sign you in"));
+  }
+  return {
+    of: wrapperAndAccount(),
+    token: res.token,
+    next: askAt(res.next ?? 0),
+    source: "local",
+  };
 }
 
 /** Whether the error is the wrapper not holding the account named, or it not being ready. */
@@ -86,19 +147,16 @@ export function inUse(): FromWrapper | null {
 
 let renewing: Promise<string | null> | null = null;
 
-// Asks the wrapper again for the account signed in with, and takes what it
-// gives: the same account, so nothing kept for it is forgotten. Not after
-// the listener signed out, or in another way, or named another account,
-// which account.ts sees to.
 function renew(): Promise<string | null> {
   renewing ??= (async () => {
     const was = inUse();
     if (!was || was.of !== wrapperAndAccount()) return null;
     try {
-      const got = await askWrapper();
+      const got = await askWrapper(was.source === "local");
       if (inUse()?.token !== was.token) return null;
       host.storage.set("wrapperAccount", got);
       host.storage.set("mediaUserToken", got.token);
+      void reconfigure();
       return got.token;
     } catch (e) {
       if (inUse()?.token === was.token) host.storage.set("wrapperAccount", { ...was, next: Date.now() + RETRY });

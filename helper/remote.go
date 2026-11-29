@@ -23,6 +23,7 @@ import (
 
 	"github.com/AMDL-Web/amcore-go/amhelper"
 	"github.com/AMDL-Web/amcore-go/widevine"
+	wrapperhost "github.com/AMDL-Web/amcore-go/wrapperhost"
 )
 
 const (
@@ -67,14 +68,14 @@ type remoteServer struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	engine   *audioEngine
-	wrapper  *wrapperHost
-	loopback *loopbackHTTP
-	httpCli  *http.Client
+	engine  *audioEngine
+	wrapper *wrapperhost.Host
+	httpCli *http.Client
 
 	cfgMu          sync.Mutex
 	audioQuality   string
 	wrapperAccount string
+	coversDir      string
 	userToken      string
 	devToken       string
 	storefront     string
@@ -87,11 +88,9 @@ type remoteServer struct {
 
 func newRemoteServer(out io.Writer) (*remoteServer, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	wh := newWrapperHost()
-	lb, err := newLoopbackHTTP(wh)
+	wh, err := wrapperhost.New(wrapperhost.Options{})
 	if err != nil {
 		cancel()
-		wh.close()
 		return nil, err
 	}
 	s := &remoteServer{
@@ -99,11 +98,11 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 		ctx:          ctx,
 		cancel:       cancel,
 		wrapper:      wh,
-		loopback:     lb,
 		httpCli:      &http.Client{Timeout: 60 * time.Second},
 		audioQuality: "lossless",
 		wvSessions:   map[string]wvSessionEntry{},
 	}
+	s.wrapper.Handle("GET /cover/{name}", s.handleCoverGet)
 	s.engine = newAudioEngine(func(trackID string, posMs, durMs int64) {
 		s.emitEvent(map[string]any{
 			"event":    "ended",
@@ -119,8 +118,7 @@ func (s *remoteServer) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.engine.Close()
-		s.loopback.close()
-		s.wrapper.close()
+		s.wrapper.Close()
 	})
 }
 
@@ -147,7 +145,12 @@ func (s *remoteServer) replyOK(id *int64, result any) {
 func (s *remoteServer) replyErr(id *int64, err error) {
 	var re *rpcError
 	if !errors.As(err, &re) {
-		re = &rpcError{Code: "internal", Message: err.Error()}
+		var whe *wrapperhost.Error
+		if errors.As(err, &whe) {
+			re = &rpcError{Code: whe.Code, Message: whe.Message}
+		} else {
+			re = &rpcError{Code: "internal", Message: err.Error()}
+		}
 	}
 	s.writeJSONL(rpcResponse{ID: id, OK: false, Error: re})
 }
@@ -215,9 +218,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"version":               remoteProtocolVersion,
 			"platform":              runtime.GOOS,
 			"arch":                  runtime.GOARCH,
-			"localWrapperSupported": s.wrapper.localSupported(),
-			"httpPort":              s.loopback.port,
-			"httpSecret":            s.loopback.secret,
+			"localWrapperSupported": s.wrapper.LocalSupported(),
+			"httpPort":              s.wrapper.LoopbackPort(),
+			"httpSecret":            s.wrapper.LoopbackSecret(),
 		}, nil
 
 	case "configure":
@@ -300,25 +303,25 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			acct = s.wrapperAccount
 			s.cfgMu.Unlock()
 		}
-		tok, err := s.wrapper.token(s.ctx, acct)
+		tok, err := s.wrapper.Token(s.ctx, acct)
 		if err != nil {
 			return nil, err
 		}
 		return tok, nil
 	case "accounts":
-		accts, mode, err := s.wrapper.accounts(s.ctx)
+		accts, mode, err := s.wrapper.Accounts(s.ctx)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"accounts": accts, "mode": mode}, nil
 	case "wrapperStatus":
-		st, err := s.wrapper.status(s.ctx)
+		st, err := s.wrapper.Status(s.ctx)
 		if err != nil {
 			return st, nil
 		}
 		return st, nil
 	case "wrapperLoginStart":
-		loginURL, sid, err := s.loopback.startLoginSession()
+		loginURL, sid, err := s.wrapper.StartLogin()
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +337,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		if err := decodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		return s.loopback.waitLoginSession(s.ctx, p.SessionID, time.Duration(p.TimeoutMs)*time.Millisecond)
+		return s.wrapper.WaitLogin(s.ctx, p.SessionID, time.Duration(p.TimeoutMs)*time.Millisecond)
 	case "cover":
 		var p struct {
 			Name    string `json:"name"`
@@ -344,13 +347,13 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		if err := decodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		u, err := s.loopback.fetchAndStoreCover(s.ctx, p.Name, p.URL, p.Cookies)
+		u, err := s.fetchAndStoreCover(s.ctx, p.Name, p.URL, p.Cookies)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"url": u}, nil
 	case "wake":
-		if err := s.wrapper.wake(s.ctx); err != nil {
+		if err := s.wrapper.Wake(s.ctx); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
@@ -394,7 +397,9 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	s.cfgMu.Unlock()
 
 	if p.DataDir != "" {
-		s.loopback.setCoversDir(filepath.Join(p.DataDir, "covers"))
+		s.cfgMu.Lock()
+		s.coversDir = filepath.Join(p.DataDir, "covers")
+		s.cfgMu.Unlock()
 	}
 	sc := false
 	if p.SoundCheck != nil {
@@ -406,7 +411,17 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	s.engine.Configure(sc, msr)
 
-	if err := s.wrapper.configure(p.DataDir, p.PluginDir, p.WrapperMode, p.WrapperURL, p.WrapperKey); err != nil {
+	artifactRoots := []string{}
+	if strings.TrimSpace(p.PluginDir) != "" {
+		artifactRoots = append(artifactRoots, p.PluginDir)
+	}
+	if err := s.wrapper.Configure(wrapperhost.Config{
+		DataDir:       p.DataDir,
+		ArtifactRoots: artifactRoots,
+		Mode:          p.WrapperMode,
+		RemoteURL:     p.WrapperURL,
+		RemoteKey:     p.WrapperKey,
+	}); err != nil {
 		return nil, &rpcError{Code: "setup", Message: err.Error()}
 	}
 	return map[string]any{"ok": true}, nil
@@ -551,10 +566,10 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 }
 
 func (s *remoteServer) prepareWrapperTrack(ctx context.Context, p streamParams, quality, key string, ahead bool) (*trackHandle, error) {
-	if _, _, _, err := s.wrapper.ensureEndpoint(ctx); err != nil {
+	if _, err := s.wrapper.Endpoint(ctx); err != nil {
 		return nil, err
 	}
-	base, err := s.wrapper.amhelperBase()
+	base, err := s.wrapper.AmhelperBase()
 	if err != nil {
 		return nil, &rpcError{Code: "internal", Message: err.Error()}
 	}
@@ -643,7 +658,7 @@ func (s *remoteServer) prepareAACTrack(ctx context.Context, p streamParams, key 
 			Codec: "aac",
 		})
 	}
-	base, err := s.wrapper.amhelperBase()
+	base, err := s.wrapper.AmhelperBase()
 	if err != nil {
 		return nil, &rpcError{Code: "internal", Message: err.Error()}
 	}
@@ -686,7 +701,7 @@ func (s *remoteServer) prepareUploadTrack(ctx context.Context, p streamParams, k
 		hdr := http.Header{"Cookie": {p.UploadCookies}}
 		return openStream(s.engine, ctx, key, p.TrackID, p.UploadURL, hdr, p.Duration, nil, audioFormat{Codec: "aac"})
 	}
-	base, err := s.wrapper.amhelperBase()
+	base, err := s.wrapper.AmhelperBase()
 	if err != nil {
 		return nil, &rpcError{Code: "internal", Message: err.Error()}
 	}

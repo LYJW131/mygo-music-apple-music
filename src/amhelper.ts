@@ -6,7 +6,7 @@
 import { fail, type FailCode, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
-export type WrapperMode = "auto" | "local" | "remote";
+export type SourceMode = "" | "local" | "remote";
 
 export interface HelloResult {
   version: string;
@@ -78,13 +78,13 @@ export function matchSampleRateEnabled(): boolean {
   return !/^(off|no|false|0)$/i.test(host.setting("matchSampleRate").trim());
 }
 
-export function currentWrapperMode(): WrapperMode {
-  const mode = host.setting("wrapperMode").trim().toLowerCase();
-  if (mode === "local" || mode === "remote") return mode;
-  return "auto";
+export function currentSource(): SourceMode {
+  const mode = host.setting("source").trim().toLowerCase();
+  if (mode === "local" || mode === "remote") return mode as SourceMode;
+  return "";
 }
 
-export const hasRemoteWrapper = (): boolean => !!host.setting("wrapper").trim();
+export const hasRemoteWrapper = (): boolean => currentSource() === "remote" && !!host.setting("wrapper").trim();
 
 const program = () => (host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper");
 
@@ -104,17 +104,17 @@ export function onHelperEvent(listener: (ev: HelperEvent) => void): () => void {
 
 /** Whether a local or remote wrapper is configured/available for lossless playback. */
 export function hasWrapper(): boolean {
-  const mode = currentWrapperMode();
+  const mode = currentSource();
   if (mode === "remote") return hasRemoteWrapper();
   if (mode === "local") return cachedHello ? cachedHello.localWrapperSupported : true;
-  return hasRemoteWrapper() || !!cachedHello?.localWrapperSupported;
+  return false;
 }
 
 function buildConfig(): Record<string, unknown> {
   return {
     dataDir: host.dataDir,
     pluginDir: host.dir,
-    wrapperMode: currentWrapperMode(),
+    wrapperMode: currentSource() || "none",
     wrapperUrl: host.setting("wrapper").trim(),
     wrapperKey: host.setting("wrapperKey").trim(),
     wrapperAccount: host.setting("wrapperAccount").trim(),
@@ -124,6 +124,8 @@ function buildConfig(): Record<string, unknown> {
     userToken: host.storage.get<string>("mediaUserToken") ?? "",
     devToken: host.storage.get<string>("devToken") ?? "",
     storefront: host.storage.get<string>("storefront") ?? "",
+    listeningHistory: !/^(off|no|false|0)$/i.test(host.setting("listeningHistory").trim()),
+    songCacheMB: host.setting("songCache").trim() === "off" ? -1 : Number(host.setting("songCache").trim() || 0),
   };
 }
 

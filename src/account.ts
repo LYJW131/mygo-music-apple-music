@@ -1,12 +1,8 @@
-// Signing in:
-// 1. Explicit media-user-token in settings (for passkey/security-key accounts)
-// 2. Remote wrapperAccount held by an AMDL-Web wrapper-manager
-// 3. Built-in local wrapper 2FA sign-in (when wrapperMode is "local", or "auto"
-//    with no remote wrapper address and amhelper reports localWrapperSupported)
-// 4. MyGo Music's built-in webSignIn window fallback.
+// Signing in follows the source setting: Apple's web sign-in without a
+// wrapper, the built-in wrapper's sign-in window, or a remote wrapper's held
+// account. A media-user-token replaces sign-in in the web and remote modes.
 
-import { resetActivity } from "./activity.ts";
-import { reconfigure } from "./amhelper.ts";
+import { currentSource, reconfigure } from "./amhelper.ts";
 import { me, storefront } from "./api.ts";
 import { art } from "./artwork.ts";
 import { UA, WEB } from "./constants.ts";
@@ -20,7 +16,6 @@ import {
   type FromWrapper,
   shouldUseLocalWrapper,
   signInLocalWrapper,
-  wrapperAccount,
   wrapperAndAccount,
 } from "./wrapperaccount.ts";
 
@@ -41,6 +36,7 @@ function keep(token: string): void {
 }
 
 export function givenToken(): string {
+  if (currentSource() === "local") return "";
   let given = host.setting("mediaUserToken").trim();
   const cookie = given.replace(/^cookie:\s*/i, "");
   if (/(^|[\s;])media-user-token=/.test(cookie)) given = cookieValue(cookie, "media-user-token");
@@ -68,7 +64,7 @@ const RETRY_AFTER = 60 * 1000;
 
 export async function useWrapperAccount(force = false): Promise<void> {
   const kept = host.storage.get<FromWrapper>("wrapperAccount");
-  const wanted = wrapperAccount() && !givenToken() ? wrapperAndAccount() : "";
+  const wanted = currentSource() === "remote" && !givenToken() ? wrapperAndAccount() : "";
   // Keep a local-wrapper sign-in alive even when wrapperAccount setting is empty.
   if (kept && kept.source === "local" && !givenToken() && kept.of === wrapperAndAccount() && !force) return;
   if (kept && kept.of === wanted && !force) return;
@@ -95,7 +91,21 @@ export function retryWrapper(): void {
 }
 
 export async function signIn(): Promise<Account | null> {
-  if (!givenToken() && wrapperAccount()) {
+  if (await shouldUseLocalWrapper()) {
+    const got = await signInLocalWrapper();
+    host.storage.set("wrapperAccount", got);
+    keep(got.token);
+    try {
+      return await account();
+    } catch (e) {
+      if (codeOf(e) !== "signIn") throw e;
+      throw fail(
+        "setup",
+        t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again."),
+      );
+    }
+  }
+  if (currentSource() === "remote" && !givenToken()) {
     await useWrapperAccount(true);
     try {
       return await account();
@@ -122,19 +132,8 @@ export async function signIn(): Promise<Account | null> {
       );
     }
   }
-  if (await shouldUseLocalWrapper()) {
-    const got = await signInLocalWrapper();
-    host.storage.set("wrapperAccount", got);
-    keep(got.token);
-    try {
-      return await account();
-    } catch (e) {
-      if (codeOf(e) !== "signIn") throw e;
-      throw fail(
-        "setup",
-        t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again."),
-      );
-    }
+  if (currentSource() === "remote") {
+    throw fail("setup", t("Set the Wrapper Address, or paste a Media User Token, to sign in with a remote wrapper"));
   }
   if (!host.webSignIn) throw fail("unsupported", t("This version of MyGo Music can't show Apple's sign-in page"));
   const { cookie } = await host.webSignIn({
@@ -154,7 +153,6 @@ export function signOut(): void {
   host.storage.remove("storefront");
   host.storage.remove("profile");
   forgetLibrary();
-  resetActivity();
   resetRemoteState();
   void reconfigure();
 }

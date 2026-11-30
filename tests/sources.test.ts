@@ -70,7 +70,7 @@ function makeMockHelper(): HostProcess {
     set: (k, v) => void storage.set(k, structuredClone(v)),
     remove: (k) => void storage.delete(k),
   },
-  setting: (key) => (key === "wrapper" ? "https://wrapper.example" : ""),
+  setting: (key) => (key === "wrapper" ? "https://wrapper.example" : key === "source" ? "remote" : ""),
   t: (text) => text,
   language: () => "en",
   removeDataDir: () => {},

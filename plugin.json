@@ -18,6 +18,26 @@
   },
   "settings": [
     {
+      "key": "source",
+      "label": "Sign-in Source",
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "Apple Music Web Sign-In (AAC only)"
+        },
+        {
+          "value": "local",
+          "label": "Built-in Wrapper (Lossless)"
+        },
+        {
+          "value": "remote",
+          "label": "Remote Wrapper (Lossless)"
+        }
+      ],
+      "help": "Web sign-in plays AAC only. A wrapper is needed for lossless."
+    },
+    {
       "key": "audioQuality",
       "label": "Audio Quality",
       "type": "select",
@@ -47,7 +67,7 @@
           "label": "High Efficiency (HE-AAC)"
         }
       ],
-      "help": "Preferred audio quality for Apple Music playback. Lossless, Hi-Res Lossless, Dolby Atmos, and HE-AAC use the local or remote wrapper and fall back to AAC 256 kbps when unavailable."
+      "help": "Highest quality available for the current source."
     },
     {
       "key": "soundCheck",
@@ -55,7 +75,7 @@
       "type": "select",
       "options": [
         {
-          "value": "on",
+          "value": "",
           "label": "On"
         },
         {
@@ -63,7 +83,7 @@
           "label": "Off"
         }
       ],
-      "help": "Normalize track loudness to Apple's -16 LKFS target using track and album loudness metadata."
+      "help": "Play songs at a consistent volume."
     },
     {
       "key": "matchSampleRate",
@@ -71,7 +91,7 @@
       "type": "select",
       "options": [
         {
-          "value": "on",
+          "value": "",
           "label": "On"
         },
         {
@@ -79,55 +99,76 @@
           "label": "Off"
         }
       ],
-      "help": "On macOS, switch the output audio device's hardware sample rate to match each lossless track without resampling."
+      "help": "Use each song's sample rate on macOS."
     },
     {
-      "key": "wrapperMode",
-      "label": "Wrapper Mode",
+      "key": "songCache",
+      "label": "Song Cache",
       "type": "select",
       "options": [
         {
-          "value": "auto",
-          "label": "Automatic"
+          "value": "",
+          "label": "2 GB (Default)"
         },
         {
-          "value": "local",
-          "label": "Local (Built-in Wrapper)"
+          "value": "512",
+          "label": "512 MB"
         },
         {
-          "value": "remote",
-          "label": "Remote Wrapper"
+          "value": "1024",
+          "label": "1 GB"
+        },
+        {
+          "value": "4096",
+          "label": "4 GB"
+        },
+        {
+          "value": "off",
+          "label": "Off"
         }
       ],
-      "help": "Automatic uses the remote Wrapper Address when set, or the built-in local wrapper on supported machines."
+      "help": "Keep played songs for faster replays."
     },
     {
       "key": "wrapper",
       "label": "Wrapper Address",
-      "help": "For lossless: the wrapper-manager that holds your Apple Music account, such as http://127.0.0.1:8080. Leave empty to use the built-in local wrapper where supported, or AAC without a wrapper.",
+      "help": "Remote wrapper URL. Remote mode only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#lossless"
     },
     {
       "key": "wrapperKey",
       "label": "Wrapper Key",
-      "help": "The wrapper's key (API_KEY), the same one amdl uses: for a wrapper-manager on Cloudflare, or one that faces the internet. Empty for one on this computer or your network without a key."
+      "type": "password",
+      "help": "Remote wrapper API key. Remote mode only."
     },
     {
       "key": "wrapperAccount",
       "label": "Wrapper Account",
-      "help": "To sign in as an Apple Account the wrapper holds, without the sign-in window: its Apple ID as logged in to the wrapper, or a country or region code such as jp for the wrapper's account there. When the wrapper holds several accounts, each listener names their own. Empty to sign in here.",
+      "help": "Apple ID or instance ID. Empty uses the first account. Remote mode only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#wrapper-account"
     },
     {
       "key": "mediaUserToken",
       "label": "Media User Token",
-      "help": "For an Apple Account that signs in with a passkey or security key, which the sign-in window can't use: sign in at music.apple.com in your browser, and paste the value of its media-user-token cookie here. Empty it to sign out, or to sign in with the window again.",
+      "type": "password",
+      "help": "Use this token instead of sign-in. Web and remote modes only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     },
     {
       "key": "listeningHistory",
       "label": "Use Listening History",
-      "help": "Songs you play here show in Recently Played and count toward Replay and recommendations, as in Apple's own apps. Empty means on; type off to turn it off."
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "On"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ],
+      "help": "Add plays to Recently Played and Replay."
     }
   ],
   "navigation": [

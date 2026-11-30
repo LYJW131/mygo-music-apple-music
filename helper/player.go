@@ -33,13 +33,21 @@ func newAudioEngine(onEnded func(trackID string, positionMs, durationMs int64)) 
 }
 
 // useSongCache makes the engine keep the songs it downloads in the plugin's
-// data directory. The cache follows Ringo's default size; its replacement is
-// a setting MyGo doesn't have.
-func useSongCache(e *audioEngine, dataDir string) {
+// data directory. megabytes zero follows Ringo's default size; negative turns
+// the cache off.
+func useSongCache(e *audioEngine, dataDir string, megabytes int) {
 	if dataDir == "" {
 		return
 	}
-	cache := engine.NewCache(filepath.Join(dataDir, "songs"), songCacheBytes)
+	if megabytes < 0 {
+		e.SetCache(nil)
+		return
+	}
+	limit := int64(songCacheBytes)
+	if megabytes > 0 {
+		limit = int64(megabytes) << 20
+	}
+	cache := engine.NewCache(filepath.Join(dataDir, "songs"), limit)
 	cache.UserAgent = playerAgent
 	e.SetCache(cache)
 }

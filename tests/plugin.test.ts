@@ -162,16 +162,16 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   const soundCheck = manifestSettings.find((s) => s.key === "soundCheck")!;
   assert.deepEqual(
     soundCheck.options!.map((o) => o.value),
-    ["on", "off"],
+    ["", "off"],
   );
   const matchSampleRate = manifestSettings.find((s) => s.key === "matchSampleRate")!;
   assert.deepEqual(
     matchSampleRate.options!.map((o) => o.value),
-    ["on", "off"],
+    ["", "off"],
   );
-  const wrapperMode = manifestSettings.find((s) => s.key === "wrapperMode")!;
+  const sourceSetting = manifestSettings.find((s) => s.key === "source")!;
   assert.deepEqual(
-    wrapperMode.options!.map((o) => o.value),
-    ["auto", "local", "remote"],
+    sourceSetting.options!.map((o) => o.value),
+    ["", "local", "remote"],
   );
 });

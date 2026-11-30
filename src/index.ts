@@ -44,15 +44,17 @@ const HELPER_CONFIG_KEYS = new Set([
   "losslessQuality",
   "soundCheck",
   "matchSampleRate",
-  "wrapperMode",
+  "source",
   "wrapper",
   "wrapperKey",
   "wrapperAccount",
   "mediaUserToken",
+  "listeningHistory",
+  "songCache",
 ]);
 
 export const setSetting = asked(async (p: { key: string; value: string }) => {
-  if (p.key === "wrapper" || p.key === "wrapperKey" || p.key === "wrapperMode") {
+  if (p.key === "wrapper" || p.key === "wrapperKey" || p.key === "source") {
     acc.retryWrapper();
     forgetLossless();
   }
@@ -63,7 +65,7 @@ export const setSetting = asked(async (p: { key: string; value: string }) => {
     stopWarming();
     acc.useGivenToken();
   }
-  if (p.key === "wrapperAccount" || p.key === "mediaUserToken" || p.key === "wrapperMode") {
+  if (p.key === "wrapperAccount" || p.key === "mediaUserToken" || p.key === "source") {
     stopWarming();
     acc.retryWrapper();
     try {

@@ -1,9 +1,8 @@
 // Signing in as an account held by either a remote AMDL-Web wrapper-manager or
 // the built-in local wrapper (amdl-vz on macOS Apple Silicon / native Linux),
-// driven over amhelper --remote JSONL RPCs (`token`, `wrapperLoginStart`,
-// `wrapperLoginWait`).
+// driven over amhelper --remote JSONL RPCs (`token`, `wrapperSignIn`).
 
-import { currentWrapperMode, hasRemoteWrapper, helperHello, helperMissing, reconfigure, rpc } from "./amhelper.ts";
+import { currentSource, hasRemoteWrapper, helperMissing, reconfigure, rpc } from "./amhelper.ts";
 import { codeOf, fail, t } from "./util.ts";
 
 /** What the wrapper gave, kept in host.storage ("wrapperAccount"). */
@@ -22,11 +21,7 @@ interface TokenRpcResult {
   account?: string;
   source?: "local" | "remote";
   next?: number;
-}
-
-interface LoginStartResult {
-  loginUrl: string;
-  sessionId: string;
+  refreshAt?: number;
 }
 
 interface LoginWaitResult {
@@ -37,12 +32,14 @@ interface LoginWaitResult {
   next?: number;
 }
 
-/** The account named in the settings, or "" for none. */
-export const wrapperAccount = (): string => host.setting("wrapperAccount").trim();
+/** The account named in the settings. It applies only to a remote wrapper. */
+export const wrapperAccount = (): string => (currentSource() === "remote" ? host.setting("wrapperAccount").trim() : "");
 
-/** The wrapper mode, address, and account named, as one key to detect changes. */
+/** The source, wrapper address, and account named, as one key to detect changes. */
 export const wrapperAndAccount = (): string =>
-  `${currentWrapperMode()}\n${host.setting("wrapper").trim()}\n${wrapperAccount()}`;
+  `${currentSource()}
+${host.setting("wrapper").trim()}
+${wrapperAccount()}`;
 
 const SOONEST = 60 * 1000;
 const LATEST = 60 * 60 * 1000;
@@ -53,23 +50,16 @@ export function askAt(nextRefresh: number): number {
   return Date.now() + Math.min(LATEST, Math.max(SOONEST, wait || LATEST));
 }
 
-/** Whether local wrapper mode should be used for sign-in and token retrieval. */
+/** Whether sign-in uses the built-in wrapper. */
 export async function shouldUseLocalWrapper(): Promise<boolean> {
-  const mode = currentWrapperMode();
-  if (mode === "remote") return false;
-  if (mode === "auto" && hasRemoteWrapper()) return false;
-  try {
-    const hello = await helperHello();
-    return !!hello.localWrapperSupported;
-  } catch {
-    return false;
-  }
+  return currentSource() === "local";
 }
 
 /** Asks the local or remote wrapper (via amhelper) for an account's media-user-token. */
-export async function askWrapper(allowLocal = false): Promise<FromWrapper> {
-  const mode = currentWrapperMode();
-  const useLocal = allowLocal && (mode === "local" || (mode === "auto" && !hasRemoteWrapper()));
+export async function askWrapper(): Promise<FromWrapper> {
+  const mode = currentSource();
+  const useLocal = mode === "local";
+  if (mode === "") throw fail("setup", t("This sign-in source doesn't use a wrapper"));
   if (!useLocal && !hasRemoteWrapper()) {
     throw fail("setup", t("Set the Wrapper Address too, to sign in with an account the wrapper holds"));
   }
@@ -99,33 +89,20 @@ export async function askWrapper(allowLocal = false): Promise<FromWrapper> {
   return {
     of,
     token: res.token,
-    next: askAt(res.next ?? 0),
+    next: res.refreshAt ?? askAt(res.next ?? 0),
     source: res.source ?? (useLocal ? "local" : "remote"),
   };
 }
 
-/** Interactive browser + 2FA sign-in into the built-in local wrapper via amhelper. */
+/** Interactive sign-in into the built-in wrapper through its native window. */
 export async function signInLocalWrapper(): Promise<FromWrapper> {
-  // If local wrapper already has a valid account logged in, reuse it immediately.
   try {
-    return await askWrapper(true);
+    return await askWrapper();
   } catch (e) {
     if (codeOf(e) === "unsupported") throw e;
   }
-
-  const { loginUrl, sessionId } = await rpc<LoginStartResult>("wrapperLoginStart");
-  if (!loginUrl || !sessionId) throw new Error(t("Apple Music didn't sign you in"));
-
-  host.openURL(loginUrl);
-  const promptText = t("Finish signing in to Apple Music in your browser, including two-factor verification if asked.");
-  if (host.signInPrompt) {
-    void host.signInPrompt({ text: promptText, url: loginUrl }).catch(() => {});
-  }
-
-  const res = await rpc<LoginWaitResult>("wrapperLoginWait", { sessionId, timeoutMs: 300_000 }, 310_000);
-  if (!res?.signedIn || !res.token) {
-    throw new Error(t("Apple Music didn't sign you in"));
-  }
+  const res = await rpc<LoginWaitResult>("wrapperSignIn", { language: host.language() }, 310_000);
+  if (!res?.signedIn || !res.token) throw new Error(t("Apple Music didn't sign you in"));
   return {
     of: wrapperAndAccount(),
     token: res.token,
@@ -152,7 +129,7 @@ function renew(): Promise<string | null> {
     const was = inUse();
     if (!was || was.of !== wrapperAndAccount()) return null;
     try {
-      const got = await askWrapper(was.source === "local");
+      const got = await askWrapper();
       if (inUse()?.token !== was.token) return null;
       host.storage.set("wrapperAccount", got);
       host.storage.set("mediaUserToken", got.token);

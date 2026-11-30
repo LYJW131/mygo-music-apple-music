@@ -303,6 +303,72 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	}
 }
 
+// A song the cache kept plays without resolving it again: no webPlayback,
+// license server or wrapper is asked, and a local wrapper VM is not woken.
+func TestCachedSongSkipsResolutionAndWrapper(t *testing.T) {
+	clip := makeTestALAC(t, 4)
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mp4")
+		_, _ = w.Write(clip)
+	}))
+	defer mediaSrv.Close()
+
+	h := newRPCTestHarness(t)
+	dataDir := t.TempDir()
+	cfgRes := h.call("configure", map[string]any{
+		"dataDir":         dataDir,
+		"wrapperMode":     "local",
+		"audioQuality":    "lossless",
+		"soundCheck":      false,
+		"matchSampleRate": false,
+		"songCacheMB":     512,
+	})
+	if !cfgRes.OK {
+		t.Fatalf("configure failed: %+v", cfgRes.Error)
+	}
+	if vol := h.call("volume", map[string]any{"percent": 0}); !vol.OK {
+		t.Fatalf("volume failed: %+v", vol.Error)
+	}
+	play1 := h.call("play", map[string]any{
+		"trackId":    "cached-song",
+		"generation": 1,
+		"kind":       "direct",
+		"url":        mediaSrv.URL + "/song.m4a",
+		"duration":   372,
+	})
+	if !play1.OK {
+		t.Fatalf("first play failed: %+v", play1.Error)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		metas, _ := filepath.Glob(filepath.Join(dataDir, "songs", "*.json"))
+		if len(metas) != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first download was not kept in the song cache")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// With no resolver at all, only a cache hit can play the production kind.
+	h.srv.cfgMu.Lock()
+	h.srv.resolver = nil
+	h.srv.cfgMu.Unlock()
+	play2 := h.call("play", map[string]any{
+		"trackId":    "cached-song",
+		"generation": 2,
+		"kind":       "catalog",
+		"duration":   372,
+	})
+	if !play2.OK {
+		t.Fatalf("cache hit did not play without resolution: %+v", play2.Error)
+	}
+	if got := mustMap(t, play2.Result)["trackId"]; got != "cached-song" {
+		t.Fatalf("cache-hit play result %+v", play2.Result)
+	}
+}
+
 func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 	var (
 		mu       sync.Mutex

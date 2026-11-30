@@ -301,17 +301,16 @@ test("pause, resume, seek, volume, devices, useDevice, and natural ended push ev
   helperState.position = 30_400;
   await remotePause();
   await flushAsync();
-  assert.equal(activitySent.at(-1)?.["end-reason-type"], 3);
+  assert.equal(activitySent.length, 0);
 
   await remoteResume();
   await flushAsync();
-  assert.equal(activitySent.at(-1)?.["event-type"], 1);
+  assert.equal(activitySent.length, 0);
 
   helperState.position = 45_200;
   await remoteSeek({ position: 90_800 });
   await flushAsync();
-  assert.equal(activitySent.at(-2)?.["end-reason-type"], 12);
-  assert.equal(activitySent.at(-1)?.["end-reason-type"], 13);
+  assert.equal(activitySent.length, 0);
 
   await remoteVolume({ percent: 72 });
   assert.equal(helperState.volume, 72);
@@ -320,11 +319,11 @@ test("pause, resume, seek, volume, devices, useDevice, and natural ended push ev
   assert.deepEqual(devs, [{ id: "default", name: "System Audio Output", active: true }]);
   await remoteUse({ deviceId: "default" });
 
-  // Natural track EOF pushed asynchronously by amhelper -> remoteState() returns null & reports END_NATURAL_END (7).
+  // Natural track EOF pushed asynchronously by amhelper -> remoteState() returns null; the helper reports it.
   pushEvent!({ event: "ended", trackId: "200", position: 9985, duration: 9985 });
   await flushAsync();
   assert.equal(await remoteState(), null);
-  assert.equal(activitySent.at(-1)?.["end-reason-type"], 7);
+  assert.equal(activitySent.length, 0);
 });
 
 test("lossless resolution is one helper play call, and upload tracks send kind=upload", async () => {

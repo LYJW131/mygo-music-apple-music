@@ -3,10 +3,9 @@
 // event, remoteState() returns null, and MyGo Music handles RepeatOne, RepeatAll,
 // station feeds, and mixed-source queues cleanly.
 
-import { type EndReason, onEnd, onPause, onResume, onSeek, onStart, sameOrigin } from "./activity.ts";
 import { helperMissing, onHelperEvent, rpc } from "./amhelper.ts";
 import { type PlayStreamParams, playParams, streamKind } from "./playback.ts";
-import { heard, originOf, playing } from "./prefetch.ts";
+import { type Origin, heard, originOf, playing } from "./prefetch.ts";
 import { needAccount } from "./session.ts";
 import type { Device, RemoteState } from "./types/music.ts";
 import { fail, t } from "./util.ts";
@@ -21,25 +20,10 @@ interface PlayResult {
   format?: { codec?: string; sampleRate?: number; bitDepth?: number };
 }
 
-interface PauseResult {
-  trackId?: string;
-  position: number;
-  duration: number;
-  wasPlaying?: boolean;
-}
-
 interface ResumeResult {
   trackId?: string;
   position: number;
   duration: number;
-}
-
-interface SeekResult {
-  trackId?: string;
-  from: number;
-  position: number;
-  duration: number;
-  playing?: boolean;
 }
 
 interface HelperStateResult {
@@ -51,6 +35,19 @@ interface HelperStateResult {
   device?: string;
   ended?: boolean;
 }
+
+type EndReason = "natural" | "next" | "prev" | "changed" | "other";
+
+const END_REASON_CODES: Record<EndReason, number> = {
+  other: 1,
+  next: 2,
+  natural: 7,
+  prev: 14,
+  changed: 5,
+};
+
+const sameOrigin = (a: Origin | undefined, b: Origin | undefined): boolean =>
+  !!a && !!b && a.type === b.type && JSON.stringify(a.ids ?? {}) === JSON.stringify(b.ids ?? {});
 
 let playGeneration = 0;
 let activeTrackId = "";
@@ -64,7 +61,6 @@ onHelperEvent((ev) => {
       trackEnded = true;
       activeTrackId = "";
     }
-    void onEnd(ev.trackId, ev.position || ev.duration, "natural", ev.duration).catch(() => {});
   } else if (ev.event === "error") {
     console.log(`Apple Music: playback error${ev.trackId ? ` (${ev.trackId})` : ""}: ${ev.message}`);
   }
@@ -93,9 +89,18 @@ function toRpcPayload(p: PlayStreamParams, extra: Record<string, unknown> = {}):
   return { ...p, ...extra };
 }
 
-async function sendPlay(trackId: string, positionMs: number, gen: number): Promise<PlayResult | null> {
+async function sendPlay(
+  trackId: string,
+  positionMs: number,
+  gen: number,
+  prevEndReason = 0,
+): Promise<PlayResult | null> {
   const params = playParams(trackId);
-  const res = await rpc<PlayResult>("play", toRpcPayload(params, { position: positionMs, generation: gen }));
+  const activity = originOf(trackId);
+  const res = await rpc<PlayResult>(
+    "play",
+    toRpcPayload(params, { position: positionMs, generation: gen, prevEndReason, ...(activity ? { activity } : {}) }),
+  );
   if (gen !== playGeneration) return null;
   return res;
 }
@@ -129,31 +134,25 @@ export async function remotePlay({
   if (helperMissing()) {
     throw fail("unsupported", t("Playing Apple Music needs amhelper, which this platform's plugin lacks"));
   }
+  const previous = activeTrackId;
+  const prevReason =
+    previous && previous !== trackId ? END_REASON_CODES[classifySwitchReason(previous, trackId, ids, start)] : 0;
   const gen = ++playGeneration;
   trackEnded = false;
   const startPos = Math.max(0, Math.round(position ?? 0));
-  const res = await sendPlay(trackId, startPos, gen);
+  const res = await sendPlay(trackId, startPos, gen, prevReason);
   if (!res || gen !== playGeneration) return;
-
-  if (res.prevTrackId && res.wasPlaying && res.prevTrackId !== trackId) {
-    const reason = classifySwitchReason(res.prevTrackId, trackId, ids, start);
-    void onEnd(res.prevTrackId, res.prevPosition ?? 0, reason).catch(() => {});
-  }
 
   activeTrackId = trackId;
   queueIds = [...ids];
   queueIndex = start;
   heard();
   playing(trackId);
-  void onStart(trackId, res.position ?? startPos, res.duration).catch(() => {});
   prefetchNext(ids[start + 1], gen);
 }
 
 export async function remotePause(): Promise<void> {
-  const res = await rpc<PauseResult>("pause");
-  if (res?.trackId && res.wasPlaying) {
-    void onPause(res.trackId, res.position ?? 0, res.duration).catch(() => {});
-  }
+  await rpc("pause");
 }
 
 export async function remoteResume(): Promise<void> {
@@ -161,16 +160,12 @@ export async function remoteResume(): Promise<void> {
   if (res?.trackId) {
     trackEnded = false;
     activeTrackId = res.trackId;
-    void onResume(res.trackId, res.position ?? 0, res.duration).catch(() => {});
   }
 }
 
 export async function remoteSeek({ position }: { position: number }): Promise<void> {
   const target = Math.max(0, Math.round(position ?? 0));
-  const res = await rpc<SeekResult>("seek", { position: target });
-  if (res?.trackId && res.playing) {
-    void onSeek(res.trackId, res.from ?? 0, res.position ?? target, res.duration).catch(() => {});
-  }
+  await rpc("seek", { position: target });
 }
 
 export async function remoteVolume({ percent }: { percent: number }): Promise<void> {

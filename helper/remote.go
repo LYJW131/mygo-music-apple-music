@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	activity "github.com/AMDL-Web/amcore-go/activity"
 	playback "github.com/AMDL-Web/amcore-go/playback"
 	player "github.com/AMDL-Web/amcore-go/player"
 	wrapperhost "github.com/AMDL-Web/amcore-go/wrapperhost"
@@ -61,6 +62,7 @@ type remoteServer struct {
 	wrapper  *wrapperhost.Host
 	httpCli  *http.Client
 	resolver *playback.Resolver
+	reporter *activity.Reporter
 
 	cfgMu          sync.Mutex
 	audioQuality   string
@@ -69,6 +71,7 @@ type remoteServer struct {
 	userToken      string
 	devToken       string
 	storefront     string
+	listenHistory  bool
 
 	closeOnce sync.Once
 }
@@ -90,6 +93,9 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 	}
 	s.wrapper.Handle("GET /cover/{name}", s.handleCoverGet)
 	s.engine = newAudioEngine(func(trackID string, posMs, durMs int64) {
+		if s.reporter != nil {
+			s.reporter.End(trackID, time.Duration(posMs)*time.Millisecond, activity.EndNaturalEnd, time.Duration(durMs)*time.Millisecond)
+		}
 		s.emitEvent(map[string]any{
 			"event":    "ended",
 			"trackId":  trackID,
@@ -97,12 +103,43 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 			"duration": durMs,
 		})
 	})
+	s.reporter = activity.New(activity.Config{
+		HTTPClient: s.httpCli,
+		DeveloperToken: func(context.Context) (string, error) {
+			s.cfgMu.Lock()
+			tok := s.devToken
+			s.cfgMu.Unlock()
+			return tok, nil
+		},
+		MediaUserToken: func(context.Context) (string, error) {
+			s.cfgMu.Lock()
+			tok := s.userToken
+			s.cfgMu.Unlock()
+			return tok, nil
+		},
+		Storefront: func(context.Context) (string, error) {
+			s.cfgMu.Lock()
+			sf := s.storefront
+			s.cfgMu.Unlock()
+			return sf, nil
+		},
+		Enabled: func() bool {
+			s.cfgMu.Lock()
+			on := s.listenHistory
+			s.cfgMu.Unlock()
+			return on
+		},
+		OnError: func(err error) { log.Printf("reporting a play: %v", err) },
+	})
 	return s, nil
 }
 
 func (s *remoteServer) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
+		if s.reporter != nil {
+			s.reporter.Flush(2 * time.Second)
+		}
 		s.engine.Close()
 		s.wrapper.Close()
 	})
@@ -217,6 +254,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		return s.handlePrefetch(raw)
 	case "pause":
 		trackID, pos, dur, was := pauseEngine(s.engine)
+		if was && s.reporter != nil {
+			s.reporter.Pause(trackID, time.Duration(pos)*time.Millisecond, time.Duration(dur)*time.Millisecond)
+		}
 		return map[string]any{
 			"trackId":    trackID,
 			"position":   pos,
@@ -227,6 +267,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		trackID, pos, dur, err := resumeEngine(s.engine)
 		if err != nil {
 			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+		}
+		if s.reporter != nil {
+			s.reporter.Resume(activity.Song{ID: trackID, Duration: time.Duration(dur) * time.Millisecond}, time.Duration(pos)*time.Millisecond)
 		}
 		return map[string]any{
 			"trackId":  trackID,
@@ -243,6 +286,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		trackID, from, pos, dur, playing, err := seekEngine(s.engine, p.Position)
 		if err != nil {
 			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+		}
+		if playing && s.reporter != nil {
+			s.reporter.Seek(trackID, time.Duration(from)*time.Millisecond, time.Duration(pos)*time.Millisecond, time.Duration(dur)*time.Millisecond)
 		}
 		return map[string]any{
 			"trackId":  trackID,
@@ -291,7 +337,14 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		if err != nil {
 			return nil, err
 		}
-		return tok, nil
+		return map[string]any{
+			"token":     tok.Token,
+			"region":    tok.Region,
+			"account":   tok.Account,
+			"source":    tok.Source,
+			"next":      tok.Next,
+			"refreshAt": time.Now().Add(wrapperhost.TokenRefreshDelay(tok.Next, time.Now())).UnixMilli(),
+		}, nil
 	case "accounts":
 		accts, mode, err := s.wrapper.Accounts(s.ctx)
 		if err != nil {
@@ -304,6 +357,16 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			return st, nil
 		}
 		return st, nil
+	case "wrapperSignIn":
+		var p struct {
+			Language string `json:"language"`
+		}
+		_ = decodeParams(raw, &p)
+		out, err := s.wrapper.ShowSignIn(s.ctx, p.Language)
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
 	case "wrapperLoginStart":
 		loginURL, sid, err := s.wrapper.StartLogin()
 		if err != nil {
@@ -348,18 +411,20 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 
 func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	var p struct {
-		DataDir         string `json:"dataDir"`
-		PluginDir       string `json:"pluginDir"`
-		WrapperMode     string `json:"wrapperMode"`
-		WrapperURL      string `json:"wrapperUrl"`
-		WrapperKey      string `json:"wrapperKey"`
-		WrapperAccount  string `json:"wrapperAccount"`
-		AudioQuality    string `json:"audioQuality"`
-		SoundCheck      *bool  `json:"soundCheck"`
-		MatchSampleRate *bool  `json:"matchSampleRate"`
-		UserToken       string `json:"userToken"`
-		DevToken        string `json:"devToken"`
-		Storefront      string `json:"storefront"`
+		DataDir          string `json:"dataDir"`
+		PluginDir        string `json:"pluginDir"`
+		WrapperMode      string `json:"wrapperMode"`
+		WrapperURL       string `json:"wrapperUrl"`
+		WrapperKey       string `json:"wrapperKey"`
+		WrapperAccount   string `json:"wrapperAccount"`
+		AudioQuality     string `json:"audioQuality"`
+		SoundCheck       *bool  `json:"soundCheck"`
+		MatchSampleRate  *bool  `json:"matchSampleRate"`
+		UserToken        string `json:"userToken"`
+		DevToken         string `json:"devToken"`
+		Storefront       string `json:"storefront"`
+		ListeningHistory *bool  `json:"listeningHistory"`
+		SongCacheMB      int    `json:"songCacheMB"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
@@ -378,13 +443,21 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	if p.Storefront != "" {
 		s.storefront = p.Storefront
 	}
+	if p.ListeningHistory != nil {
+		s.listenHistory = *p.ListeningHistory
+	} else {
+		s.listenHistory = true
+	}
+	if strings.TrimSpace(p.UserToken) == "" {
+		s.userToken = ""
+	}
 	s.cfgMu.Unlock()
 
 	if p.DataDir != "" {
 		s.cfgMu.Lock()
 		s.coversDir = filepath.Join(p.DataDir, "covers")
 		s.cfgMu.Unlock()
-		useSongCache(s.engine, p.DataDir)
+		useSongCache(s.engine, p.DataDir, p.SongCacheMB)
 	}
 	sc := false
 	if p.SoundCheck != nil {
@@ -427,6 +500,12 @@ type streamParams struct {
 	Generation   int64  `json:"generation"`
 	AudioQuality string `json:"audioQuality"`
 	Ahead        bool   `json:"ahead"`
+	Activity     *struct {
+		Type    int            `json:"type"`
+		IDs     map[string]any `json:"ids"`
+		Feature string         `json:"feature"`
+	} `json:"activity,omitempty"`
+	PrevEndReason int `json:"prevEndReason,omitempty"`
 	// URL and Duration are the direct-stream test hook used by the helper's
 	// engine tests; production resolution never sends them.
 	URL      string `json:"url,omitempty"`
@@ -449,6 +528,22 @@ func (p *streamParams) effectiveKind() playback.Kind {
 
 func (p *streamParams) cacheKey(quality string) string {
 	return fmt.Sprintf("%s|%s|%s", p.TrackID, p.effectiveKind(), quality)
+}
+
+func activityContainer(p *streamParams) activity.Container {
+	if p.Activity == nil {
+		return activity.Container{}
+	}
+	return activity.Container{Type: p.Activity.Type, IDs: p.Activity.IDs, Feature: p.Activity.Feature}
+}
+
+func endReasonOrDefault(code int) int {
+	switch code {
+	case activity.EndSkippedForward, activity.EndSkippedBackward, activity.EndChangedItem, activity.EndNaturalEnd, activity.EndPaused, activity.EndExited:
+		return code
+	default:
+		return activity.EndOther
+	}
 }
 
 func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
@@ -489,6 +584,12 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	})
 	if err != nil {
 		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+	}
+	if s.reporter != nil {
+		if act.PreviousTrackID != "" && act.WasPlaying && act.PreviousTrackID != p.TrackID {
+			s.reporter.End(act.PreviousTrackID, act.PreviousPosition, endReasonOrDefault(p.PrevEndReason), 0)
+		}
+		s.reporter.Start(activity.Song{ID: p.TrackID, Duration: act.Duration, Container: activityContainer(&p)}, act.Position, false)
 	}
 	return map[string]any{
 		"trackId":      p.TrackID,
@@ -618,11 +719,29 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 		return s.engine.OpenTrack(ctx, player.TrackRequest{
 			Key:              p.cacheKey(quality),
 			TrackID:          p.TrackID,
+			CacheID:          p.TrackID,
+			Quality:          quality,
 			URL:              p.URL,
 			ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
-			Info:             &player.StreamInfo{Type: "m4a"},
+			Info:             &player.StreamInfo{Type: "m4a", Quality: quality},
 			Format:           player.Format{Codec: "aac"},
 		})
+	}
+	// A cache probe has no URL. A song already decrypted and kept plays without
+	// resolving it again: no webPlayback, license request, wrapper round-trip,
+	// or local VM boot.
+	probe, probeErr := s.engine.OpenTrack(ctx, player.TrackRequest{
+		Key:              p.cacheKey(quality),
+		TrackID:          p.TrackID,
+		CacheID:          p.TrackID,
+		Quality:          quality,
+		ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
+	})
+	if probeErr == nil {
+		return probe, nil
+	}
+	if !errors.Is(probeErr, player.ErrCacheMiss) {
+		return nil, probeErr
 	}
 	r, err := s.playbackResolver()
 	if err != nil {

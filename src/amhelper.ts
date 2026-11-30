@@ -81,7 +81,37 @@ export function matchSampleRateEnabled(): boolean {
 export function currentSource(): SourceMode {
   const mode = host.setting("source").trim().toLowerCase();
   if (mode === "local" || mode === "remote") return mode as SourceMode;
-  return "";
+  return legacyRemote() ? "remote" : "";
+}
+
+// Before Sign-in Source existed (0.3.x), a Wrapper Address alone meant
+// "play lossless through this wrapper". Listeners upgrading with one set
+// keep that until they pick a source themselves: checked once, remembered
+// in storage, and dropped by setSetting as soon as Sign-in Source is chosen.
+const LEGACY_CHECKED = "sourceChecked";
+const LEGACY_REMOTE = "legacyRemote";
+
+function legacyRemote(): boolean {
+  if (host.storage.get<boolean>(LEGACY_CHECKED) === undefined) {
+    host.storage.set(LEGACY_CHECKED, true);
+    const wrapper = host.setting("wrapper").trim();
+    if (!host.setting("source").trim() && wrapper) {
+      host.storage.set(LEGACY_REMOTE, true);
+      // 0.3.x named the wrapper's account it signed in as "<wrapper>\n<account>";
+      // name it as this version does, so the sign-in carries over.
+      const kept = host.storage.get<{ of?: string }>("wrapperAccount");
+      if (kept?.of !== undefined && !kept.of.startsWith("remote\n")) {
+        host.storage.set("wrapperAccount", { ...kept, of: `remote\n${kept.of}` });
+      }
+    }
+  }
+  return host.storage.get<boolean>(LEGACY_REMOTE) === true;
+}
+
+/** The listener chose a Sign-in Source: the 0.3.x fallback no longer applies. */
+export function forgetLegacySource(): void {
+  host.storage.set(LEGACY_CHECKED, true);
+  host.storage.remove(LEGACY_REMOTE);
 }
 
 export const hasRemoteWrapper = (): boolean => currentSource() === "remote" && !!host.setting("wrapper").trim();

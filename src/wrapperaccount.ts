@@ -76,6 +76,17 @@ export async function askWrapper(): Promise<FromWrapper> {
     }
     const helperCode = (e as { helperCode?: string }).helperCode;
     if (helperCode === "account" || (codeOf(e) === "setup" && /account/i.test((e as Error).message))) {
+      if (/^[a-z]{2}$/i.test(wrapperAccount())) {
+        throw Object.assign(
+          fail(
+            "setup",
+            t(
+              "Wrapper Account no longer takes a region code. Enter the account's Apple ID or instance ID, or leave it empty for the first account.",
+            ),
+          ),
+          { notHeld: true },
+        );
+      }
       throw Object.assign(
         fail("setup", `${t("Check the Wrapper Account in the settings")} (${(e as Error).message})`),
         {

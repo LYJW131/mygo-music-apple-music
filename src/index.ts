@@ -6,7 +6,7 @@
 // `bin/amhelper --remote` engine.
 
 import * as acc from "./account.ts";
-import { reconfigure } from "./amhelper.ts";
+import { forgetLegacySource, reconfigure } from "./amhelper.ts";
 import { foreground } from "./background.ts";
 import * as br from "./browse.ts";
 import * as lib from "./library.ts";
@@ -54,6 +54,7 @@ const HELPER_CONFIG_KEYS = new Set([
 ]);
 
 export const setSetting = asked(async (p: { key: string; value: string }) => {
+  if (p.key === "source") forgetLegacySource();
   if (p.key === "wrapper" || p.key === "wrapperKey" || p.key === "source") {
     acc.retryWrapper();
     forgetLossless();

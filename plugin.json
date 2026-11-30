@@ -14,7 +14,7 @@
       "*.itunes.apple.com",
       "*.mzstatic.com"
     ],
-    "process": ["bin/amhelper", "bin/amhelper.exe", "bin/amdl-vz", "bin/wrapper-manager"]
+    "process": ["bin/amhelper", "bin/amhelper.exe"]
   },
   "settings": [
     {
@@ -43,7 +43,7 @@
       "type": "select",
       "options": [
         {
-          "value": "hires",
+          "value": "",
           "label": "Hi-Res Lossless"
         },
         {

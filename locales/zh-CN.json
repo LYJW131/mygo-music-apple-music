@@ -72,5 +72,6 @@
   "Add plays to Recently Played and Replay.": "把播放计入“最近播放”和 Replay。",
   "This sign-in source doesn't use a wrapper": "这个登录来源不使用 Wrapper",
   "Set the Wrapper Address, or paste a Media User Token, to sign in with a remote wrapper": "设置 Wrapper 地址，或粘贴 Media User Token，以用远程 Wrapper 登录",
-  "Highest quality available for the current source.": "当前来源可用的最高音质。"
+  "Highest quality available for the current source.": "当前来源可用的最高音质。",
+  "Wrapper Account no longer takes a region code. Enter the account's Apple ID or instance ID, or leave it empty for the first account.": "Wrapper 账户不再支持填地区代码。请填该账户的 Apple ID 或实例 ID，或留空使用第一个账户。"
 }

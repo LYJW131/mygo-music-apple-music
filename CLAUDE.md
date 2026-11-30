@@ -1,10 +1,10 @@
 # Apple Music for MyGo Music
 
 A [MyGo Music](https://github.com/egoist/mygo-music) plugin: Apple Music's catalog, the listener's library and whole
-songs as 256 kbps AAC, through the music.apple.com web player's API. Widevine keys come from a CDM written here in
-TypeScript (`src/widevine/`); `amhelper`, a Go program shipped in the plugin (`helper/`), decrypts and plays through
-the remote playback engine in `bin/amhelper --remote`. Lossless (ALAC) goes through the listener's wrapper-manager
-and amhelper. The plugin spec is MyGo Music's README ("Plugins") and
+songs through the music.apple.com web player's API. Stream resolution (webPlayback, playlists, Widevine,
+uploads, quality fallback and FairPlay preparation) is Go in `amcore-go/playback`, embedded in the Go helper
+(`helper/`); `bin/amhelper --remote` decrypts and plays through the remote playback engine. Lossless (ALAC) goes
+through the listener's wrapper-manager and amhelper. The plugin spec is MyGo Music's README ("Plugins") and
 `internal/plugin/*.go`.
 
 ## Commands
@@ -40,26 +40,20 @@ and tests amhelper.
   that comes), `models.ts` Apple resources → MyGo shapes.
 - Pages: `browse.ts` (home, charts, recently added), `search.ts`, `library.ts`, `pages.ts` (album/artist/playlist),
   `stations.ts`, `lyrics.ts` (TTML).
-- Playing: `playback.ts` (webPlayback → m3u8 → license; the song handed to amhelper as `POST aac/<id>` with its key
-  and length, the segments' EXTINFs added up, and played from `aac/<id>.m4a`; ffmpeg `-listen` on 127.0.0.1 as ADTS
-  where there's no amhelper; a song the listener uploaded, `i.…`, by webPlayback's `universalLibraryId`, its
-  unencrypted .m4a handed to amhelper as `POST upload/<id>`, and none without amhelper), `amhelper.ts` (starts it; config on stdin), `prefetch.ts` (warm
-  connections, resolve the first 3 songs of a page, ≤15/min; every list the app may play from is noted, home's only
-  where no page opened has the song, and a song played lossless works out the 12 after it; a station's 10 are worked out
-  as they come; `lyrics`, asked as every song starts, even one played from the app's cache, counts as playing, which
-  leaves the wrapper asleep), `ffmpeg.ts`, `artwork.ts` (private playlist covers, and uploaded songs' and albums', are slow
-  blobstore links, kept locally by amhelper's `POST cover/<name>`, or ffmpeg).
+- Playing: `playback.ts` only maps a track ID to `{trackId, kind, quality}`; `remote.ts` sends that to the
+  helper's `play`/`prefetch`, and `prefetch.ts` sends the same small request to `resolve` for browse-ahead warming.
+  The helper's `amcore-go/playback` resolver does webPlayback, playlist choice, Widevine licensing in Go, upload
+  blobstore lookup, FairPlay `/prepare`, quality fallback and persistent AAC/trait/negative caching. A song the
+  listener uploaded (`i.…`) is kind `upload`; catalog songs are kind `catalog`.
 - Listening history: `activity.ts` answers `played`, which MyGo calls as a song starts, by posting a start to Apple's
   play activity service as the web player's MusicKit does (`universal-activity-service.itunes.apple.com/play`), one
   event to a request, with the previous song's end timed by the clock. The container (album or playlist) is guessed:
   the page last opened that has the song (`prefetch.ts` `originOf`), else none. Durations come from `toTrack`. The
   `listeningHistory` setting set to `off` stops it.
-- Lossless: `lossless.ts` (through `amhelper.ts`, whose config on stdin is wrapper, key, cache dir and covers dir; it
-  answers `{port, secret}`, and runs without a wrapper for AAC and covers) notes each catalog song's `audioTraits` and `extendedAssetUrls.enhancedHls`, and asks amhelper to `prepare` a song
-  and serve `song/<id>.m4a`; `null` falls back to AAC. Following amdl, lossless songs use the catalog's master
-  playlist and Hi-Res ones the wrapper's `/m3u8` first (the catalog's sometimes lacks 88.2–192 kHz). The
-  `losslessQuality` setting (a `select` from MyGo 0.1.23, a text field before) set to `lossless` asks amhelper for at
-  most 24-bit/48 kHz (`maxRate`, `maxBits`); changing it forgets what was worked out.
+- Lossless: `lossless.ts` now keeps only wrapper availability and the browse/wake policy in TypeScript. The Go
+  resolver chooses Atmos binaural/downmix, HE-AAC, ALAC and AAC fallback; Hi-Res uses the wrapper's master where
+  needed and ordinary lossless can use the catalog `enhancedHls` master. Quality changes need no TypeScript cache
+  invalidation because cache keys include the quality actually supplied.
 - Sound Check: `soundcheck.ts` turns the loudness amhelper reads from each file's header (`helper/loudness.go`, the
   `tlou` box: LKFS and true peak) into the stream's `gain` and `peak` for MyGo's player (`10^((gain+4)/20)`, capped at
   `1/peak`), bringing songs to -16 LKFS: `gain = -20 - LKFS`, the peak given only for a lift.
@@ -116,10 +110,9 @@ The bundle runs in MyGo's moejs runtime, not Node:
   types. Relative imports end in `.ts`.
 - Errors the app should act on carry a code: `fail("signIn" | "setup" | "unavailable" | "unsupported", message)`.
 - `host.storage` keys: `mediaUserToken`, `givenToken` (the `mediaUserToken` setting last signed in with, for accounts
-  the sign-in window can't sign in to), `storefront`, `profile` (name and picture, a day), `devToken`, `resolved` (song → media + key + seconds, ≤3000; ones kept without seconds have their playlist read again), `covers`,
+  the sign-in window can't sign in to), `storefront`, `profile` (name and picture, a day), `devToken`, `covers`,
   `quality` (the app's last asked), `wrapperAccount` (the wrapper and account named, the token it gave and when to ask
-  again), `lossless` (song → its ALAC and loudness, or none, a week;
-  one kept without loudness is prepared again).
+  again).
 
 ## Conventions
 

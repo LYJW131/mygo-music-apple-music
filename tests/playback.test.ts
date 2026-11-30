@@ -267,7 +267,7 @@ const flushAsync = async () => {
   for (let i = 0; i < 15; i++) await new Promise((r) => setImmediate(r));
 };
 
-test("remotePlay spawns bin/amhelper --remote, resolves Widevine via RPC, plays, and prefetches ids[start+1]", async () => {
+test("remotePlay spawns bin/amhelper --remote, sends resolution to it, and prefetches ids[start+1]", async () => {
   rpcs.length = 0;
   activitySent.length = 0;
   settings.audioQuality = "high";
@@ -278,18 +278,16 @@ test("remotePlay spawns bin/amhelper --remote, resolves Widevine via RPC, plays,
   assert.deepEqual(spawned, [{ cmd: "bin/amhelper", args: ["--remote"] }]);
   assert.ok(rpcs.some((r) => r.method === "hello"));
   assert.ok(rpcs.some((r) => r.method === "configure"));
-  assert.ok(rpcs.some((r) => r.method === "widevineChallenge"));
-  assert.ok(rpcs.some((r) => r.method === "widevineKeys"));
 
   const playCall = rpcs.find((r) => r.method === "play")!;
   assert.equal(playCall.params.trackId, "200");
-  assert.equal(playCall.params.kind, "aac");
-  assert.equal(playCall.params.aacKeyHex, "aa".repeat(16));
+  assert.equal(playCall.params.kind, "catalog");
+  assert.equal(playCall.params.quality, "high");
   assert.equal(playCall.params.position, 5000);
 
   const prefetchCall = rpcs.find((r) => r.method === "prefetch")!;
   assert.equal(prefetchCall.params.trackId, "101");
-  assert.equal(prefetchCall.params.kind, "aac");
+  assert.equal(prefetchCall.params.kind, "catalog");
 
   const st = await remoteState();
   assert.equal(st?.playing, true);
@@ -329,34 +327,24 @@ test("pause, resume, seek, volume, devices, useDevice, and natural ended push ev
   assert.equal(activitySent.at(-1)?.["end-reason-type"], 7);
 });
 
-test("lossless FairPlay play falls back cleanly to AAC if wrapper fails, and upload tracks send kind=upload", async () => {
+test("lossless resolution is one helper play call, and upload tracks send kind=upload", async () => {
   rpcs.length = 0;
   settings.audioQuality = "hires";
 
-  let firstAttempt = true;
-  playResponder = (params) => {
-    if (firstAttempt && params.kind === "alac") {
-      firstAttempt = false;
-      return { ok: false, error: { code: "internal", message: "wrapper offline" } };
-    }
-    return {
-      ok: true,
-      result: { trackId: params.trackId, position: 0, duration: 200_500 },
-    };
-  };
+  playResponder = (params) => ({
+    ok: true,
+    result: { trackId: params.trackId, position: 0, duration: 200_500 },
+  });
 
   await remotePlay({ ids: ["100"], start: 0, position: 0 });
   const plays = rpcs.filter((r) => r.method === "play");
-  assert.equal(plays.length, 2);
-  assert.equal(plays[0].params.kind, "alac");
-  assert.equal(plays[0].params.codec, "alac");
-  assert.equal(plays[0].params.maxRate, 192000);
-  assert.equal(plays[1].params.kind, "aac");
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0].params.kind, "catalog");
+  assert.equal(plays[0].params.quality, "hires");
 
   playResponder = null;
   rpcs.length = 0;
   await remotePlay({ ids: ["i.mine"], start: 0, position: 0 });
   const up = rpcs.find((r) => r.method === "play")!;
   assert.equal(up.params.kind, "upload");
-  assert.equal(up.params.uploadUrl, UPLOAD);
 });

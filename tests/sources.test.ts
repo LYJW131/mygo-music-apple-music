@@ -168,7 +168,7 @@ const minutes = async (n: number) => {
   }
 };
 
-test("album and playlist pages attach origin and pass enhancedHls directly to amhelper play", async () => {
+test("album and playlist pages attach origin and pass only id, kind and quality to amhelper play", async () => {
   await api.album({ id: "800" });
   await settle();
   assert.deepEqual(originOf("1200")?.ids, { "album-adam-id": "800" });
@@ -178,11 +178,10 @@ test("album and playlist pages attach origin and pass enhancedHls directly to am
   await settle();
   const playCall = rpcCalls.find((c) => c.method === "play")!;
   assert.equal(playCall.params.trackId, "1200");
-  assert.equal(playCall.params.kind, "alac");
-  assert.equal(playCall.params.enhancedHls, "https://aod.itunes.apple.com/1200.m3u8");
+  assert.equal(playCall.params.kind, "catalog");
+  assert.equal(playCall.params.quality, "hires");
   const pre = rpcCalls.find((c) => c.method === "prefetch")!;
   assert.equal(pre.params.trackId, "1201");
-  assert.equal(pre.params.enhancedHls, "https://aod.itunes.apple.com/1201.m3u8");
 });
 
 test("fetched in the background, nothing wakes the wrapper", async () => {

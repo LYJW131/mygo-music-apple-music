@@ -4,25 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/AMDL-Web/amcore-go/amhelper"
-	"github.com/AMDL-Web/amcore-go/widevine"
+	playback "github.com/AMDL-Web/amcore-go/playback"
+	player "github.com/AMDL-Web/amcore-go/player"
 	wrapperhost "github.com/AMDL-Web/amcore-go/wrapperhost"
 )
 
@@ -53,12 +48,6 @@ type rpcResponse struct {
 	Error  *rpcError `json:"error,omitempty"`
 }
 
-type wvSessionEntry struct {
-	session *widevine.Session
-	kid     []byte
-	created time.Time
-}
-
 // remoteServer implements the --remote JSONL stdio RPC server.
 type remoteServer struct {
 	out     io.Writer
@@ -68,9 +57,10 @@ type remoteServer struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	engine  *audioEngine
-	wrapper *wrapperhost.Host
-	httpCli *http.Client
+	engine   *audioEngine
+	wrapper  *wrapperhost.Host
+	httpCli  *http.Client
+	resolver *playback.Resolver
 
 	cfgMu          sync.Mutex
 	audioQuality   string
@@ -79,9 +69,6 @@ type remoteServer struct {
 	userToken      string
 	devToken       string
 	storefront     string
-
-	wvMu       sync.Mutex
-	wvSessions map[string]wvSessionEntry
 
 	closeOnce sync.Once
 }
@@ -100,7 +87,6 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 		wrapper:      wh,
 		httpCli:      &http.Client{Timeout: 60 * time.Second},
 		audioQuality: "lossless",
-		wvSessions:   map[string]wvSessionEntry{},
 	}
 	s.wrapper.Handle("GET /cover/{name}", s.handleCoverGet)
 	s.engine = newAudioEngine(func(trackID string, posMs, durMs int64) {
@@ -204,7 +190,7 @@ func (s *remoteServer) Serve(in io.Reader) {
 func isSyncMethod(method string) bool {
 	switch method {
 	case "hello", "configure", "prefetch", "pause", "resume", "seek", "volume",
-		"state", "devices", "useDevice", "widevineChallenge", "widevineKeys", "wrapperLoginStart":
+		"state", "devices", "useDevice", "wrapperLoginStart":
 		return true
 	default:
 		return false
@@ -288,10 +274,8 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		}
 		_ = decodeParams(raw, &p)
 		return map[string]any{"ok": true}, nil
-	case "widevineChallenge":
-		return s.handleWidevineChallenge(raw)
-	case "widevineKeys":
-		return s.handleWidevineKeys(raw)
+	case "resolve":
+		return s.handleResolve(raw)
 	case "token":
 		var p struct {
 			Account string `json:"account"`
@@ -400,6 +384,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		s.cfgMu.Lock()
 		s.coversDir = filepath.Join(p.DataDir, "covers")
 		s.cfgMu.Unlock()
+		useSongCache(s.engine, p.DataDir)
 	}
 	sc := false
 	if p.SoundCheck != nil {
@@ -424,49 +409,46 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}); err != nil {
 		return nil, &rpcError{Code: "setup", Message: err.Error()}
 	}
+	resolver, err := s.newPlaybackResolver(p.DataDir)
+	if err != nil {
+		return nil, &rpcError{Code: "internal", Message: err.Error()}
+	}
+	s.cfgMu.Lock()
+	s.resolver = resolver
+	s.cfgMu.Unlock()
 	return map[string]any{"ok": true}, nil
 }
 
 type streamParams struct {
-	TrackID       string `json:"trackId"`
-	AdamID        string `json:"adamId"`
-	Position      int64  `json:"position"`
-	Generation    int64  `json:"generation"`
-	Kind          string `json:"kind"` // "alac" | "aac" | "upload"
-	EnhancedHLS   string `json:"enhancedHls"`
-	AACURL        string `json:"aacUrl"`
-	AACKeyHex     string `json:"aacKeyHex"`
-	UploadURL     string `json:"uploadUrl"`
-	UploadCookies string `json:"uploadCookies"`
-	Duration      int64  `json:"duration"`
-	Codec         string `json:"codec"`
-	MaxRate       int    `json:"maxRate"`
-	MaxBits       int    `json:"maxBits"`
-	AudioQuality  string `json:"audioQuality"`
+	TrackID      string `json:"trackId"`
+	Kind         string `json:"kind"` // "catalog" | "library" | "upload"
+	Quality      string `json:"quality"`
+	Position     int64  `json:"position"`
+	Generation   int64  `json:"generation"`
+	AudioQuality string `json:"audioQuality"`
+	Ahead        bool   `json:"ahead"`
+	// URL and Duration are the direct-stream test hook used by the helper's
+	// engine tests; production resolution never sends them.
+	URL      string `json:"url,omitempty"`
+	Duration int64  `json:"duration,omitempty"`
 }
 
-func (p *streamParams) effectiveKind() string {
-	k := strings.ToLower(strings.TrimSpace(p.Kind))
-	if k != "" {
-		return k
-	}
-	switch {
-	case strings.TrimSpace(p.UploadURL) != "":
-		return "upload"
-	case strings.TrimSpace(p.AACURL) != "":
-		return "aac"
+func (p *streamParams) effectiveKind() playback.Kind {
+	switch strings.ToLower(strings.TrimSpace(p.Kind)) {
+	case string(playback.KindUpload):
+		return playback.KindUpload
+	case string(playback.KindLibrary):
+		return playback.KindLibrary
 	default:
-		return "alac"
+		if strings.HasPrefix(p.TrackID, "i.") {
+			return playback.KindUpload
+		}
+		return playback.KindCatalog
 	}
-}
-
-func (p *streamParams) effectiveID() string {
-	return firstNonEmpty(p.AdamID, p.TrackID)
 }
 
 func (p *streamParams) cacheKey(quality string) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%s|%s",
-		p.TrackID, p.effectiveKind(), quality, p.Codec, p.MaxRate, p.MaxBits, p.AACURL, p.UploadURL)
+	return fmt.Sprintf("%s|%s|%s", p.TrackID, p.effectiveKind(), quality)
 }
 
 func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
@@ -489,7 +471,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 
-	h := s.engine.ClaimAhead(key)
+	h := s.engine.ClaimAhead(s.ctx, key)
 	if h == nil {
 		var err error
 		h, err = s.prepareHandle(s.ctx, p, quality, false)
@@ -501,17 +483,20 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 		h.Close()
 		return nil, &rpcError{Code: "unavailable", Message: "play superseded by newer generation"}
 	}
-	prevID, prevPos, wasPlaying, pos, dur, err := activate(s.engine, h, p.Position, p.Generation)
+	act, err := s.engine.Activate(h, player.ActivationRequest{
+		Position:   time.Duration(p.Position) * time.Millisecond,
+		Generation: p.Generation,
+	})
 	if err != nil {
 		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
 	}
 	return map[string]any{
 		"trackId":      p.TrackID,
-		"position":     pos,
-		"duration":     dur,
-		"prevTrackId":  prevID,
-		"prevPosition": prevPos,
-		"wasPlaying":   wasPlaying,
+		"position":     act.Position.Milliseconds(),
+		"duration":     act.Duration.Milliseconds(),
+		"prevTrackId":  act.PreviousTrackID,
+		"prevPosition": act.PreviousPosition.Milliseconds(),
+		"wasPlaying":   act.WasPlaying,
 		"format":       h.Format,
 	}, nil
 }
@@ -530,7 +515,8 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 		quality = s.audioQuality
 		s.cfgMu.Unlock()
 	}
-	done := s.engine.Prefetch(s.ctx, func(ctx context.Context) (*trackHandle, error) {
+	key := p.cacheKey(quality)
+	done := s.engine.Prefetch(s.ctx, key, func(ctx context.Context) (*trackHandle, error) {
 		return s.prepareHandle(ctx, p, quality, true)
 	})
 	go func() {
@@ -541,328 +527,141 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
+func (s *remoteServer) playbackResolver() (*playback.Resolver, error) {
+	s.cfgMu.Lock()
+	r := s.resolver
+	s.cfgMu.Unlock()
+	if r == nil {
+		return nil, &rpcError{Code: "setup", Message: "amhelper is not configured yet"}
+	}
+	return r, nil
+}
+
+func (s *remoteServer) newPlaybackResolver(dataDir string) (*playback.Resolver, error) {
+	return playback.New(playback.Config{
+		HTTPClient: s.httpCli,
+		DeveloperTokenProvider: func(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
+			s.cfgMu.Lock()
+			tok := s.devToken
+			s.cfgMu.Unlock()
+			return tok, time.Time{}, nil
+		},
+		MediaUserToken: func(ctx context.Context, refresh bool) (string, error) {
+			s.cfgMu.Lock()
+			tok, account := s.userToken, s.wrapperAccount
+			s.cfgMu.Unlock()
+			if refresh {
+				if got, err := s.wrapper.Token(ctx, account); err == nil && strings.TrimSpace(got.Token) != "" {
+					tok = strings.TrimSpace(got.Token)
+					s.cfgMu.Lock()
+					s.userToken = tok
+					s.cfgMu.Unlock()
+				}
+			}
+			return tok, nil
+		},
+		Storefront: func(ctx context.Context) (string, error) {
+			s.cfgMu.Lock()
+			sf := s.storefront
+			s.cfgMu.Unlock()
+			return sf, nil
+		},
+		WrapperEndpoint: func(ctx context.Context) (playback.Endpoint, error) {
+			if s.wrapper.Mode() == "none" {
+				return playback.Endpoint{}, playback.ErrNoWrapper
+			}
+			ep, err := s.wrapper.Endpoint(ctx)
+			if err != nil {
+				return playback.Endpoint{}, err
+			}
+			return playback.Endpoint{URL: ep.URL, Key: ep.Key, Mode: ep.Mode}, nil
+		},
+		HelperBase: func(ctx context.Context) (string, error) {
+			return s.wrapper.AmhelperBase()
+		},
+		CacheDir: filepath.Join(dataDir, "playback"),
+	})
+}
+
+func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
+	var p streamParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.TrackID == "" {
+		return nil, &rpcError{Code: "unavailable", Message: "trackId is required"}
+	}
+	r, err := s.playbackResolver()
+	if err != nil {
+		return nil, err
+	}
+	quality := p.Quality
+	if quality == "" {
+		quality = p.AudioQuality
+	}
+	if quality == "" {
+		s.cfgMu.Lock()
+		quality = s.audioQuality
+		s.cfgMu.Unlock()
+	}
+	if err := r.Warm(s.ctx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: true}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
 func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, quality string, ahead bool) (*trackHandle, error) {
-	kind := p.effectiveKind()
-	key := p.cacheKey(quality)
-
-	switch kind {
-	case "alac":
-		h, err := s.prepareWrapperTrack(ctx, p, quality, key, ahead)
-		if err == nil {
-			return h, nil
+	if strings.EqualFold(p.Kind, "direct") {
+		if p.URL == "" {
+			return nil, &rpcError{Code: "unavailable", Message: "url is required"}
 		}
-		// Seamless fallback to AAC-LC if caller also supplied webPlayback AAC params.
-		if strings.TrimSpace(p.AACURL) != "" {
-			return s.prepareAACTrack(ctx, p, key)
-		}
-		return nil, err
-	case "aac":
-		return s.prepareAACTrack(ctx, p, key)
-	case "upload":
-		return s.prepareUploadTrack(ctx, p, key)
-	default:
-		return nil, &rpcError{Code: "unsupported", Message: "unsupported stream kind: " + kind}
-	}
-}
-
-func (s *remoteServer) prepareWrapperTrack(ctx context.Context, p streamParams, quality, key string, ahead bool) (*trackHandle, error) {
-	if _, err := s.wrapper.Endpoint(ctx); err != nil {
-		return nil, err
-	}
-	base, err := s.wrapper.AmhelperBase()
-	if err != nil {
-		return nil, &rpcError{Code: "internal", Message: err.Error()}
-	}
-	id := p.effectiveID()
-	q := url.Values{}
-	if p.EnhancedHLS != "" {
-		q.Set("master", p.EnhancedHLS)
-	}
-	if ahead {
-		q.Set("ahead", "1")
-	}
-	codec, maxRate, maxBits, device := p.Codec, p.MaxRate, p.MaxBits, false
-	if codec == "" && maxRate == 0 && maxBits == 0 {
-		switch quality {
-		case "hires":
-			maxRate, maxBits, device = 192000, 24, true
-		case "lossless":
-			maxRate, maxBits = 48000, 24
-		case "atmos-headphones":
-			codec = "binaural"
-		case "atmos-speakers":
-			codec = "downmix"
-		case "efficient":
-			codec = "heaac"
-		default:
-			maxRate, maxBits = 48000, 24
-		}
-	}
-	if codec != "" {
-		q.Set("codec", codec)
-	}
-	if maxRate > 0 {
-		q.Set("maxRate", strconv.Itoa(maxRate))
-	}
-	if maxBits > 0 {
-		q.Set("maxBits", strconv.Itoa(maxBits))
-	}
-	if device {
-		q.Set("device", "1")
-	}
-
-	prepURL := base + "/prepare/" + url.PathEscape(id)
-	if enc := q.Encode(); enc != "" {
-		prepURL += "?" + enc
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, prepURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := s.httpCli.Do(req)
-	if err != nil {
-		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		return nil, parseHelperError(resp.StatusCode, body)
-	}
-	var prep struct {
-		Codec      string             `json:"codec"`
-		SampleRate int                `json:"sampleRate"`
-		BitDepth   int                `json:"bitDepth"`
-		Loudness   *amhelper.Loudness `json:"loudness"`
-	}
-	_ = json.Unmarshal(body, &prep)
-
-	songURL := base + "/song/" + url.PathEscape(id) + ".m4a"
-	if enc := q.Encode(); enc != "" {
-		songURL += "?" + enc
-	}
-	fmtInfo := audioFormat{
-		Codec:      firstNonEmpty(prep.Codec, "alac"),
-		SampleRate: prep.SampleRate,
-		BitDepth:   prep.BitDepth,
-	}
-	return openStream(s.engine, ctx, key, p.TrackID, songURL, nil, p.Duration, prep.Loudness, fmtInfo)
-}
-
-func (s *remoteServer) prepareAACTrack(ctx context.Context, p streamParams, key string) (*trackHandle, error) {
-	if strings.TrimSpace(p.AACURL) == "" {
-		return nil, &rpcError{Code: "unavailable", Message: "aacUrl is required"}
-	}
-	// If no key is provided, stream the unencrypted .m4a directly (also used in unit tests).
-	if strings.TrimSpace(p.AACKeyHex) == "" {
-		return openStream(s.engine, ctx, key, p.TrackID, p.AACURL, nil, p.Duration, nil, audioFormat{
-			Codec: "aac",
+		return s.engine.OpenTrack(ctx, player.TrackRequest{
+			Key:              p.cacheKey(quality),
+			TrackID:          p.TrackID,
+			URL:              p.URL,
+			ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
+			Info:             &player.StreamInfo{Type: "m4a"},
+			Format:           player.Format{Codec: "aac"},
 		})
 	}
-	base, err := s.wrapper.AmhelperBase()
+	r, err := s.playbackResolver()
 	if err != nil {
-		return nil, &rpcError{Code: "internal", Message: err.Error()}
+		return nil, err
 	}
-	id := p.effectiveID()
-	payload, _ := json.Marshal(map[string]any{
-		"media":   p.AACURL,
-		"key":     strings.TrimSpace(p.AACKeyHex),
-		"seconds": float64(p.Duration) / 1000.0,
+	st, err := r.Resolve(ctx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
+	if err != nil {
+		var pe *playback.Error
+		if errors.As(err, &pe) {
+			return nil, &rpcError{Code: pe.Code, Message: pe.Error()}
+		}
+		return nil, err
+	}
+	info := player.LoudnessInfo(st.Loudness)
+	if info == nil {
+		info = &player.StreamInfo{}
+	}
+	info.Type = st.Type
+	info.Quality = st.Quality
+	info.NoAtmos = st.NoAtmos
+	info.BitRate = st.BitRate
+	info.SampleRate = st.SampleRate
+	info.BitDepth = st.BitDepth
+	info.Size = st.Size
+	return s.engine.OpenTrack(ctx, player.TrackRequest{
+		Key:              p.cacheKey(quality),
+		TrackID:          p.TrackID,
+		CacheID:          p.TrackID,
+		Quality:          st.Quality,
+		URL:              st.URL,
+		Headers:          st.Headers,
+		ExpectedDuration: st.Duration,
+		Info:             info,
+		Format: player.Format{
+			Codec:      st.Codec,
+			SampleRate: st.SampleRate,
+			BitDepth:   st.BitDepth,
+		},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/aac/"+url.PathEscape(id), bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.httpCli.Do(req)
-	if err != nil {
-		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		return nil, parseHelperError(resp.StatusCode, body)
-	}
-	var reg struct {
-		Loudness *amhelper.Loudness `json:"loudness"`
-	}
-	_ = json.Unmarshal(body, &reg)
-
-	streamURL := base + "/aac/" + url.PathEscape(id) + ".m4a"
-	return openStream(s.engine, ctx, key, p.TrackID, streamURL, nil, p.Duration, reg.Loudness, audioFormat{
-		Codec: "aac",
-	})
-}
-
-func (s *remoteServer) prepareUploadTrack(ctx context.Context, p streamParams, key string) (*trackHandle, error) {
-	if strings.TrimSpace(p.UploadURL) == "" {
-		return nil, &rpcError{Code: "unavailable", Message: "uploadUrl is required"}
-	}
-	if strings.TrimSpace(p.UploadCookies) != "" {
-		hdr := http.Header{"Cookie": {p.UploadCookies}}
-		return openStream(s.engine, ctx, key, p.TrackID, p.UploadURL, hdr, p.Duration, nil, audioFormat{Codec: "aac"})
-	}
-	base, err := s.wrapper.AmhelperBase()
-	if err != nil {
-		return nil, &rpcError{Code: "internal", Message: err.Error()}
-	}
-	id := p.effectiveID()
-	payload, _ := json.Marshal(map[string]string{"url": p.UploadURL})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/upload/"+url.PathEscape(id), bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.httpCli.Do(req)
-	if err != nil {
-		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		// Fall back to direct streaming if uploadUrl is a non-blobstore URL (e.g. local test server).
-		return openStream(s.engine, ctx, key, p.TrackID, p.UploadURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
-	}
-	_ = body
-	streamURL := base + "/upload/" + url.PathEscape(id) + ".m4a"
-	return openStream(s.engine, ctx, key, p.TrackID, streamURL, nil, p.Duration, nil, audioFormat{Codec: "aac"})
-}
-
-func (s *remoteServer) handleWidevineChallenge(raw json.RawMessage) (any, error) {
-	var p struct {
-		KID  string `json:"kid"`
-		PSSH string `json:"pssh"`
-	}
-	if err := decodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	var (
-		sess *widevine.Session
-		kid  []byte
-		err  error
-	)
-	switch {
-	case strings.TrimSpace(p.PSSH) != "":
-		b, derr := decodeBase64Flexible(p.PSSH)
-		if derr != nil {
-			return nil, &rpcError{Code: "unavailable", Message: "invalid pssh base64"}
-		}
-		sess, err = widevine.NewSessionFromPSSH(b)
-		if len(b) >= 16 {
-			kid = b[len(b)-16:]
-		}
-	case strings.TrimSpace(p.KID) != "":
-		b, derr := decodeKIDOrPSSH(p.KID)
-		if derr != nil {
-			return nil, &rpcError{Code: "unavailable", Message: derr.Error()}
-		}
-		if len(b) == 16 {
-			kid = b
-			sess, err = widevine.NewSession(b)
-		} else {
-			if len(b) >= 16 {
-				kid = b[len(b)-16:]
-			}
-			sess, err = widevine.NewSessionFromPSSH(b)
-		}
-	default:
-		return nil, &rpcError{Code: "unavailable", Message: "kid or pssh is required"}
-	}
-	if err != nil {
-		return nil, &rpcError{Code: "internal", Message: err.Error()}
-	}
-	var idBytes [16]byte
-	if _, err := rand.Read(idBytes[:]); err != nil {
-		return nil, err
-	}
-	sid := hex.EncodeToString(idBytes[:])
-	now := time.Now()
-	s.wvMu.Lock()
-	for k, v := range s.wvSessions {
-		if now.Sub(v.created) > wvSessionTTL {
-			delete(s.wvSessions, k)
-		}
-	}
-	s.wvSessions[sid] = wvSessionEntry{session: sess, kid: kid, created: now}
-	s.wvMu.Unlock()
-
-	return map[string]any{
-		"sessionId": sid,
-		"challenge": base64.StdEncoding.EncodeToString(sess.Challenge),
-	}, nil
-}
-
-func (s *remoteServer) handleWidevineKeys(raw json.RawMessage) (any, error) {
-	var p struct {
-		SessionID string `json:"sessionId"`
-		License   string `json:"license"`
-	}
-	if err := decodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	lic, err := decodeBase64Flexible(p.License)
-	if err != nil || len(lic) == 0 {
-		return nil, &rpcError{Code: "unavailable", Message: "invalid license base64"}
-	}
-	s.wvMu.Lock()
-	ent, ok := s.wvSessions[p.SessionID]
-	delete(s.wvSessions, p.SessionID)
-	s.wvMu.Unlock()
-	if !ok || time.Since(ent.created) > wvSessionTTL {
-		return nil, &rpcError{Code: "unavailable", Message: "widevine session not found or expired"}
-	}
-	keys, err := ent.session.Keys(lic)
-	if err != nil {
-		return nil, &rpcError{Code: "unavailable", Message: err.Error()}
-	}
-	var content []widevine.Key
-	for _, k := range keys {
-		if k.Type == 2 {
-			content = append(content, k)
-		}
-	}
-	if len(content) == 0 {
-		return nil, &rpcError{Code: "unavailable", Message: "license contained no content key"}
-	}
-	chosen := content[0]
-	if len(ent.kid) == 16 {
-		for _, k := range content {
-			if bytes.Equal(k.KID, ent.kid) {
-				chosen = k
-				break
-			}
-		}
-	}
-	return map[string]any{
-		"keyHex": hex.EncodeToString(chosen.Key),
-	}, nil
-}
-
-func decodeBase64Flexible(raw string) ([]byte, error) {
-	s := strings.TrimSpace(raw)
-	if idx := strings.Index(s, ","); strings.HasPrefix(s, "data:") && idx >= 0 {
-		s = s[idx+1:]
-	}
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
-		return b, nil
-	}
-	if b, err := base64.RawStdEncoding.DecodeString(s); err == nil {
-		return b, nil
-	}
-	return base64.RawURLEncoding.DecodeString(s)
-}
-
-func decodeKIDOrPSSH(raw string) ([]byte, error) {
-	s := strings.TrimSpace(raw)
-	if len(s) == 32 {
-		if b, err := hex.DecodeString(s); err == nil && len(b) == 16 {
-			return b, nil
-		}
-	}
-	b, err := decodeBase64Flexible(s)
-	if err != nil || len(b) < 16 {
-		return nil, errors.New("invalid kid/pssh encoding")
-	}
-	return b, nil
 }
 
 func decodeParams(raw json.RawMessage, out any) error {

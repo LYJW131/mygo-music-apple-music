@@ -1,15 +1,17 @@
 package main
 
 import (
-	"context"
-	"net/http"
+	"path/filepath"
 	"time"
 
-	"github.com/AMDL-Web/amcore-go/amhelper"
 	engine "github.com/AMDL-Web/amcore-go/player"
 )
 
 const playerAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+// songCacheBytes follows Ringo's default song cache: two gibibytes, with the
+// least recently played songs dropped first.
+const songCacheBytes = 2048 << 20
 
 // The playback engine is amcore-go's shared player. What remains here is the
 // remote protocol's unit conversion: milliseconds and 0–100 volume on the
@@ -19,13 +21,27 @@ type trackHandle = engine.TrackHandle
 type audioEngine = engine.Engine
 
 func newAudioEngine(onEnded func(trackID string, positionMs, durationMs int64)) *audioEngine {
-	e := engine.NewEngine(func(ev engine.EndedEvent) {
-		if onEnded != nil {
-			onEnded(ev.TrackID, ev.Position.Milliseconds(), ev.Duration.Milliseconds())
-		}
-	})
+	e := engine.NewEngine(engine.Events{
+		Ended: func(ev engine.EndedEvent) {
+			if onEnded != nil {
+				onEnded(ev.TrackID, ev.Position.Milliseconds(), ev.Duration.Milliseconds())
+			}
+		},
+	}, engine.WithFades())
 	e.SetUserAgent(playerAgent)
 	return e
+}
+
+// useSongCache makes the engine keep the songs it downloads in the plugin's
+// data directory. The cache follows Ringo's default size; its replacement is
+// a setting MyGo doesn't have.
+func useSongCache(e *audioEngine, dataDir string) {
+	if dataDir == "" {
+		return
+	}
+	cache := engine.NewCache(filepath.Join(dataDir, "songs"), songCacheBytes)
+	cache.UserAgent = playerAgent
+	e.SetCache(cache)
 }
 
 // playbackSnapshot is the RPC playback state.
@@ -50,18 +66,6 @@ func playbackState(e *audioEngine) playbackSnapshot {
 		Device:   s.Device,
 		Ended:    s.Ended,
 	}
-}
-
-func openStream(e *audioEngine, ctx context.Context, key, trackID, streamURL string, headers http.Header, expectedDurationMs int64, loudness *amhelper.Loudness, fmtInfo audioFormat) (*trackHandle, error) {
-	return e.OpenStream(ctx, key, trackID, streamURL, headers, time.Duration(expectedDurationMs)*time.Millisecond, engine.LoudnessInfo(loudness), fmtInfo)
-}
-
-func activate(e *audioEngine, h *trackHandle, positionMs int64, gen int64) (prevTrackID string, prevPosition int64, wasPlaying bool, activePos int64, activeDur int64, err error) {
-	act, err := e.Activate(h, time.Duration(positionMs)*time.Millisecond, gen)
-	if err != nil {
-		return "", 0, false, 0, 0, err
-	}
-	return act.PreviousTrackID, act.PreviousPosition.Milliseconds(), act.WasPlaying, act.Position.Milliseconds(), act.Duration.Milliseconds(), nil
 }
 
 func pauseEngine(e *audioEngine) (trackID string, position, duration int64, wasPlaying bool) {

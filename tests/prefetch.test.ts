@@ -88,7 +88,6 @@ globalThis.fetch = async (input: string | URL | Request) => {
 
 mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-08T04:00:00Z") });
 
-const { noteAudio } = await import("../src/lossless.ts");
 const { prefetch } = await import("../src/prefetch.ts");
 const api = await import("../src/index.ts");
 
@@ -104,13 +103,7 @@ const minutes = async (n: number) => {
 const wakes = () => rpcCalls.filter((x) => x.method === "wake");
 const tracks = (ids: string[]) =>
   ids.map((id) => ({ id, name: id }) as unknown as Parameters<typeof prefetch>[0][number]);
-const lossless = () => ({
-  audioTraits: ["lossless"],
-  extendedAssetUrls: { enhancedHls: "https://aod.example/m.m3u8" },
-});
-
 const album = Array.from({ length: 10 }, (_, i) => String(1000 + i));
-for (const id of album) noteAudio(id, lossless() as never);
 
 test("browsing wakes the remote wrapper ahead of the first song", async () => {
   await api.stations({});
@@ -129,7 +122,7 @@ test("playing suppresses wrapper wake pings and prefetches the next track in que
   const prefetched = rpcCalls.filter((x) => x.method === "prefetch");
   assert.equal(prefetched.length, 1);
   assert.equal(prefetched[0].params.trackId, "1001");
-  assert.equal(prefetched[0].params.kind, "alac");
+  assert.equal(prefetched[0].params.kind, "catalog");
 
   // Browsing while songs are actively playing does not send wake RPCs.
   rpcCalls.length = 0;

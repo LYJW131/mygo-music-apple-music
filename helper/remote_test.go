@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"math"
@@ -226,8 +225,8 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	play1 := h.call("play", map[string]any{
 		"trackId":    "t1",
 		"generation": 1,
-		"kind":       "aac",
-		"aacUrl":     mediaSrv.URL + "/t1.m4a",
+		"kind":       "direct",
+		"url":        mediaSrv.URL + "/t1.m4a",
 		"duration":   372,
 	})
 	if !play1.OK {
@@ -260,8 +259,8 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	// 5. prefetch t2, then switch directly from t1 -> t2 (must NOT emit ended for t1)
 	if pf := h.call("prefetch", map[string]any{
 		"trackId":  "t2",
-		"kind":     "aac",
-		"aacUrl":   mediaSrv.URL + "/t2.m4a",
+		"kind":     "direct",
+		"url":      mediaSrv.URL + "/t2.m4a",
 		"duration": 372,
 	}); !pf.OK {
 		t.Fatalf("prefetch failed: %+v", pf.Error)
@@ -271,8 +270,8 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	play2 := h.call("play", map[string]any{
 		"trackId":    "t2",
 		"generation": 2,
-		"kind":       "aac",
-		"aacUrl":     mediaSrv.URL + "/t2.m4a",
+		"kind":       "direct",
+		"url":        mediaSrv.URL + "/t2.m4a",
 		"duration":   372,
 	})
 	if !play2.OK {
@@ -301,37 +300,6 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	// 7. shutdown
 	if sd := h.call("shutdown", nil); !sd.OK {
 		t.Fatalf("shutdown failed: %+v", sd.Error)
-	}
-}
-
-func TestRemoteWidevineRPC(t *testing.T) {
-	h := newRPCTestHarness(t)
-
-	// Accept hex KID, data: URI base64 KID, and reject missing session on widevineKeys.
-	r1 := h.call("widevineChallenge", map[string]any{"kid": "00112233445566778899aabbccddeeff"})
-	if !r1.OK {
-		t.Fatalf("widevineChallenge(hex) failed: %+v", r1.Error)
-	}
-	m1 := mustMap(t, r1.Result)
-	if m1["sessionId"] == "" || m1["challenge"] == "" {
-		t.Fatalf("empty sessionId/challenge: %+v", m1)
-	}
-	if _, err := base64.StdEncoding.DecodeString(m1["challenge"].(string)); err != nil {
-		t.Fatalf("invalid challenge base64: %v", err)
-	}
-
-	dataURI := "data:text/plain;base64," + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 16))
-	r2 := h.call("widevineChallenge", map[string]any{"kid": dataURI})
-	if !r2.OK {
-		t.Fatalf("widevineChallenge(data URI) failed: %+v", r2.Error)
-	}
-
-	kMissing := h.call("widevineKeys", map[string]any{
-		"sessionId": "nonexistent",
-		"license":   base64.StdEncoding.EncodeToString([]byte("bogus")),
-	})
-	if kMissing.OK || kMissing.Error == nil || kMissing.Error.Code != "unavailable" {
-		t.Fatalf("expected unavailable for missing session, got %+v", kMissing)
 	}
 }
 

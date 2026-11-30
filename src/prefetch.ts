@@ -2,8 +2,9 @@
 
 import { warmHelper } from "./amhelper.ts";
 import { UA } from "./constants.ts";
-import { hasWrapper, learnAudio, wakeWrapper, wantsFairPlay, warmLossless } from "./lossless.ts";
-import { resolveAAC, resolvedOrResolving } from "./playback.ts";
+import { hasWrapper, wakeWrapper, wantsFairPlay, warmLossless } from "./lossless.ts";
+import { rpc } from "./amhelper.ts";
+import { playParams } from "./playback.ts";
 import { signedIn } from "./session.ts";
 import type { Track } from "./types/music.ts";
 import { isCatalogID, sleep } from "./util.ts";
@@ -101,11 +102,7 @@ export function playing(id: string): void {
   if (!list) return;
   const at = list.indexOf(id);
   const next = list.slice(at + 1, at + 1 + NEXT);
-  if (lossless()) {
-    void learnAudio(next).catch(() => {});
-  } else if (signedIn()) {
-    enqueue(next.slice(0, FIRST));
-  }
+  if (signedIn()) enqueue(next.slice(0, FIRST));
 }
 
 export function warm(): void {
@@ -130,16 +127,11 @@ const QUEUED_MOST = NEXT + FIRST;
 let queue: string[] = [];
 let running = false;
 const startedAt: number[] = [];
-
-const FOUND = 20;
+const warming = new Set<string>();
 
 export function prefetch(tracks: Track[], run?: Run, origin?: Origin): void {
   const all = listed(tracks, run, origin);
   if (!lossless() && !signedIn()) return;
-  if (lossless()) {
-    void learnAudio(all.slice(0, FOUND)).catch(() => {});
-    return;
-  }
   enqueue(all.slice(0, FIRST));
 }
 
@@ -152,15 +144,11 @@ export function stationSongs(station: string, tracks: Track[]): void {
   stationAt.set(station, Date.now());
   if (stationAt.size > RUNS_MOST) stationAt.delete(stationAt.keys().next().value!);
   const fresh = listed(tracks, { key: `station:${station}`, start });
-  if (lossless()) {
-    void learnAudio(fresh).catch(() => {});
-    return;
-  }
   if (signedIn()) enqueue(fresh.slice(0, FIRST));
 }
 
 function enqueue(songs: string[]): void {
-  const ids = songs.filter((id) => !resolvedOrResolving(id));
+  const ids = songs.filter((id) => !warming.has(id));
   if (!ids.length) return;
   queue = [...ids, ...queue.filter((id) => !ids.includes(id))].slice(0, QUEUED_MOST);
   void pump();
@@ -171,16 +159,21 @@ async function pump(): Promise<void> {
   running = true;
   try {
     for (let id = queue.shift(); id; id = queue.shift()) {
-      if (resolvedOrResolving(id)) continue;
+      if (warming.has(id)) continue;
       for (;;) {
         const now = Date.now();
         while (startedAt.length && now - startedAt[0] >= 60 * 1000) startedAt.shift();
         if (startedAt.length < PER_MINUTE) break;
         await sleep(startedAt[0] + 60 * 1000 - now);
       }
-      if (resolvedOrResolving(id)) continue;
+      if (warming.has(id)) continue;
       startedAt.push(Date.now());
-      if (signedIn()) await resolveAAC(id).catch(() => {});
+      warming.add(id);
+      try {
+        if (signedIn()) await rpc("resolve", { ...playParams(id), ahead: true }).catch(() => {});
+      } finally {
+        warming.delete(id);
+      }
     }
   } finally {
     running = false;

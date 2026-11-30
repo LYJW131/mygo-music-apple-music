@@ -5,10 +5,11 @@
 
 import { type EndReason, onEnd, onPause, onResume, onSeek, onStart, sameOrigin } from "./activity.ts";
 import { helperMissing, onHelperEvent, rpc } from "./amhelper.ts";
-import { forgetAAC, type PlayStreamParams, resolvePlayParams } from "./playback.ts";
+import { type PlayStreamParams, playParams, streamKind } from "./playback.ts";
 import { heard, originOf, playing } from "./prefetch.ts";
+import { needAccount } from "./session.ts";
 import type { Device, RemoteState } from "./types/music.ts";
-import { codeOf, fail, t } from "./util.ts";
+import { fail, t } from "./util.ts";
 
 interface PlayResult {
   trackId: string;
@@ -89,42 +90,21 @@ function classifySwitchReason(prevId: string, nextId: string, ids: string[], nex
 }
 
 function toRpcPayload(p: PlayStreamParams, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  const { kept: _kept, ...rest } = p;
-  return { ...rest, ...extra };
+  return { ...p, ...extra };
 }
 
 async function sendPlay(trackId: string, positionMs: number, gen: number): Promise<PlayResult | null> {
-  let params = await resolvePlayParams(trackId);
+  const params = playParams(trackId);
+  const res = await rpc<PlayResult>("play", toRpcPayload(params, { position: positionMs, generation: gen }));
   if (gen !== playGeneration) return null;
-  try {
-    return await rpc<PlayResult>("play", toRpcPayload(params, { position: positionMs, generation: gen }));
-  } catch (e) {
-    if (gen !== playGeneration) return null;
-    if (codeOf(e) === "setup" || codeOf(e) === "signIn") throw e;
-    // FairPlay / lossless failed -> gracefully fall back to Widevine AAC-LC.
-    if (params.kind === "alac") {
-      console.log(`Apple Music: falling back to AAC for ${trackId}: ${(e as Error).message}`);
-      params = await resolvePlayParams(trackId, true);
-      if (gen !== playGeneration) return null;
-      return await rpc<PlayResult>("play", toRpcPayload(params, { position: positionMs, generation: gen }));
-    }
-    // Stale cached AAC media URL -> forget cache and resolve fresh once.
-    const helperCode = (e as { helperCode?: string }).helperCode;
-    if (params.kind === "aac" && params.kept && helperCode === "media") {
-      forgetAAC(trackId);
-      params = await resolvePlayParams(trackId, true);
-      if (gen !== playGeneration) return null;
-      return await rpc<PlayResult>("play", toRpcPayload(params, { position: positionMs, generation: gen }));
-    }
-    throw e;
-  }
+  return res;
 }
 
 function prefetchNext(nextId: string | undefined, gen: number): void {
   if (!nextId) return;
   void (async () => {
     try {
-      const params = await resolvePlayParams(nextId);
+      const params = playParams(nextId);
       if (gen !== playGeneration) return;
       await rpc("prefetch", toRpcPayload(params));
     } catch {
@@ -144,6 +124,8 @@ export async function remotePlay({
 }): Promise<void> {
   const trackId = ids?.[start];
   if (!trackId) throw fail("unavailable", t("Apple Music won't play this song"));
+  streamKind(trackId); // an ID that can never play is unavailable even signed out
+  needAccount();
   if (helperMissing()) {
     throw fail("unsupported", t("Playing Apple Music needs amhelper, which this platform's plugin lacks"));
   }

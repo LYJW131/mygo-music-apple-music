@@ -1,14 +1,14 @@
 // Packs dist/plugin into the zips a release carries, each with its SHA-256,
 // in dist/release: mygo-music-apple-music-v<version>-<os>-<arch>.zip with
 // amhelper for that platform in bin/, and mygo-music-apple-music-v<version>.zip
-// without, for the others, which play AAC only. MyGo Music installs the zip
-// named for its platform, else the one named for none, and finds plugin.json
-// at its top.
+// without, for the others, which play AAC only. When NATIVE_LINUX_BUNDLE_DIR
+// is set, the linux-amd64 zip also carries bin/wrapper-manager and
+// native-runtime/ (built and fetched at release time, never stored in git).
 
 import { zipSync, type Zippable } from "fflate";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { buildPlugin, out, root } from "./build.ts";
 import { buildHelper, programName, targets } from "./helper.ts";
 
@@ -22,20 +22,43 @@ async function walk(dir: string): Promise<string[]> {
   return found;
 }
 
+// Read native bundle inputs before buildPlugin() clears dist/plugin (in case
+// NATIVE_LINUX_BUNDLE_DIR points at dist/plugin from scripts/bundle-native.ts).
+const mtime = new Date("2000-01-01T00:00:00Z");
+const nativeLinuxDir = process.env.NATIVE_LINUX_BUNDLE_DIR ? resolve(process.env.NATIVE_LINUX_BUNDLE_DIR) : "";
+const nativeLinuxFiles: Zippable = {};
+if (nativeLinuxDir) {
+  for (const sub of ["bin/wrapper-manager", "native-runtime"]) {
+    const target = join(nativeLinuxDir, sub);
+    const st = await stat(target);
+    const paths = st.isDirectory() ? (await walk(target)).sort() : [target];
+    for (const p of paths) {
+      const rel = relative(nativeLinuxDir, p).split("\\").join("/");
+      const mode = (await stat(p)).mode;
+      const isExec = (mode & 0o111) !== 0;
+      const attrs = ((isExec ? 0o100755 : 0o100644) << 16) >>> 0;
+      nativeLinuxFiles[rel] = [await readFile(p), { mtime, os: 3, attrs }];
+    }
+  }
+}
+
 await buildPlugin();
 const { version } = JSON.parse(await readFile(join(root, "plugin.json"), "utf8")) as { version: string };
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`plugin.json's version isn't x.y.z: ${version}`);
 
 // A fixed time, so that the same files make the same zip.
-const mtime = new Date("2000-01-01T00:00:00Z");
 const plugin: Zippable = {};
 for (const path of (await walk(out)).sort()) {
-  if (relative(out, path).startsWith("bin")) continue; // a build to try here
-  plugin[relative(out, path).split("\\").join("/")] = [await readFile(path), { mtime }];
+  const rel = relative(out, path).split("\\").join("/");
+  if (rel.startsWith("bin/") || rel.startsWith("native-runtime/") || rel.startsWith("vz-runtime/")) continue;
+  plugin[rel] = [await readFile(path), { mtime }];
 }
 
 const releaseDir = join(root, "dist/release");
-await rm(releaseDir, { recursive: true, force: true });
+const onlyLinuxAmd64 = process.argv.includes("--only-linux-amd64");
+if (!onlyLinuxAmd64) {
+  await rm(releaseDir, { recursive: true, force: true });
+}
 await mkdir(releaseDir, { recursive: true });
 
 async function pack(name: string, files: Zippable): Promise<void> {
@@ -46,13 +69,18 @@ async function pack(name: string, files: Zippable): Promise<void> {
   console.log(`packed dist/release/${name} (${zip.length} bytes)`);
 }
 
-await pack(`mygo-music-apple-music-v${version}.zip`, plugin);
+if (!onlyLinuxAmd64) {
+  await pack(`mygo-music-apple-music-v${version}.zip`, plugin);
+}
 for (const [os, arch] of targets) {
+  if (onlyLinuxAmd64 && !(os === "linux" && arch === "amd64")) continue;
   const program = await readFile(await buildHelper(os, arch));
   // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
   const attrs = (0o100755 << 16) >>> 0;
+  const extra = os === "linux" && arch === "amd64" ? nativeLinuxFiles : {};
   await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
     ...plugin,
+    ...extra,
     [`bin/${programName(os)}`]: [program, { mtime, os: 3, attrs }],
   });
 }

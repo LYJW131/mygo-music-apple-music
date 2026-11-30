@@ -16,7 +16,7 @@ export function art(artwork: Artwork | undefined): string | undefined {
 }
 
 const COVERS_KEPT = 500;
-const COVER_FETCHES = 4;
+const COVER_FETCHES = 8;
 const queue: { name: string; url: string }[] = [];
 let fetching = 0;
 
@@ -42,7 +42,8 @@ export function coverName(url: string): string {
   return m ? m[1].toLowerCase() : "";
 }
 
-const coverPath = (name: string): string => `${host.dataDir}/cover-${name}.jpg`;
+const coverFileName = (name: string): string => `cover-${name}.jpg`;
+const coverPath = (name: string): string => `${host.dataDir}/covers/${coverFileName(name)}`;
 
 export function fileURL(path: string): string {
   path = path.replace(/\\/g, "/");
@@ -52,7 +53,7 @@ export function fileURL(path: string): string {
 async function keepOne(name: string, url: string): Promise<boolean> {
   if (helperMissing()) return false;
   try {
-    const res = await rpc<{ url?: string }>("cover", { name, url }, 180_000);
+    const res = await rpc<{ url?: string }>("cover", { name: coverFileName(name), url }, 180_000);
     return !!res?.url;
   } catch {
     return false;

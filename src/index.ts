@@ -66,7 +66,13 @@ export const setSetting = asked(async (p: { key: string; value: string }) => {
     stopWarming();
     acc.useGivenToken();
   }
-  if (p.key === "wrapperAccount" || p.key === "mediaUserToken" || p.key === "source") {
+  if (
+    p.key === "wrapper" ||
+    p.key === "wrapperKey" ||
+    p.key === "wrapperAccount" ||
+    p.key === "mediaUserToken" ||
+    p.key === "source"
+  ) {
     stopWarming();
     acc.retryWrapper();
     try {

@@ -589,6 +589,32 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 	}
 }
 
+func TestUnreachableRemoteWrapperIsSetupError(t *testing.T) {
+	h := newRPCTestHarness(t)
+	cfgRes := h.call("configure", map[string]any{
+		"dataDir":         t.TempDir(),
+		"wrapperMode":     "remote",
+		"wrapperUrl":      "http://127.0.0.1:1",
+		"manualUserToken": true,
+	})
+	if !cfgRes.OK {
+		t.Fatalf("configure failed: %+v", cfgRes.Error)
+	}
+	if !h.srv.manualUserToken {
+		t.Fatal("configure did not keep manualUserToken")
+	}
+	res := h.call("token", nil)
+	if res.OK {
+		t.Fatalf("token unexpectedly succeeded: %+v", res.Result)
+	}
+	if res.Error.Code != "setup" || !strings.Contains(res.Error.Message, "can't reach the wrapper") {
+		t.Fatalf("unreachable remote wrapper error = %+v", res.Error)
+	}
+	if got := h.srv.wrapper.Mode(); got != "remote" {
+		t.Fatalf("wrapper mode fell back to %q, want remote", got)
+	}
+}
+
 func TestSoundCheckGain(t *testing.T) {
 	if g := engine.SoundCheckGain(&amhelper.Loudness{LKFS: -10, Peak: 0.8}, false); g != 1 {
 		t.Fatalf("disabled gain = %v, want 1", g)

@@ -24,18 +24,14 @@
       "options": [
         {
           "value": "",
-          "label": "Apple Music Web Sign-In (AAC only)"
+          "label": "Apple Music web sign-in (AAC only)"
         },
         {
-          "value": "local",
-          "label": "Built-in Wrapper (Lossless)"
-        },
-        {
-          "value": "remote",
-          "label": "Remote Wrapper (Lossless)"
+          "value": "wrapper",
+          "label": "Wrapper (lossless)"
         }
       ],
-      "help": "Web sign-in plays AAC only. A wrapper is needed for lossless."
+      "help": "Wrapper: fill Wrapper Address for a remote wrapper; leave it empty for the built-in one."
     },
     {
       "key": "audioQuality",
@@ -148,26 +144,26 @@
     {
       "key": "wrapper",
       "label": "Wrapper Address",
-      "help": "Remote wrapper URL. Remote mode only.",
+      "help": "Remote wrapper only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#lossless"
     },
     {
       "key": "wrapperKey",
       "label": "Wrapper Key",
       "type": "password",
-      "help": "Remote wrapper API key. Remote mode only."
+      "help": "Remote wrapper only."
     },
     {
       "key": "wrapperAccount",
       "label": "Wrapper Account",
-      "help": "Apple ID or instance ID. Empty uses the first account. Remote mode only.",
+      "help": "Remote wrapper only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#wrapper-account"
     },
     {
       "key": "mediaUserToken",
       "label": "Media User Token",
       "type": "password",
-      "help": "Use this token instead of sign-in. Web and remote modes only.",
+      "help": "Web sign-in, or a remote wrapper's account.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     }
   ],

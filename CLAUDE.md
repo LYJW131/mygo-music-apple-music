@@ -32,12 +32,12 @@ and tests amhelper.
 - `src/index.ts` exports exactly the functions MyGo calls; `tests/plugin.test.ts` pins that list. Add an export there
   and in the test together.
 - `src/api.ts` requests to amp-api (dev token + `media-user-token`, 401 retries once with a fresh dev token, and a
-  refused token from the wrapper once after asking it again), `session.ts` tokens, `account.ts` sign-in (the
-  `mediaUserToken` setting in the web and remote modes, for accounts with a passkey or security key, which the window
-  can't use; then the source mode's wrapper flow), `wrapperaccount.ts` the token of an account the wrapper holds
-  (helper RPC `token`, asked again at the shared wrapperhost schedule, a little after the wrapper's `next_refresh_at`,
-  between a minute and an hour; the setting names one exactly by Apple ID or instance id, never a region, and empty
-  uses the first ready account), `models.ts` Apple resources → MyGo shapes.
+  refused token from the wrapper once after asking it again), `session.ts` tokens, `account.ts` sign-in (web sign-in, or the wrapper mode the Wrapper Address selects: filled means a remote wrapper's
+  account, empty means the built-in wrapper's sign-in window; the `mediaUserToken` setting replaces web sign-in, and
+  with a remote wrapper it is the account while the wrapper only decrypts), `wrapperaccount.ts` the token of an
+  account the wrapper holds (helper RPC `token`, asked again at the shared wrapperhost schedule, a little after the
+  wrapper's `next_refresh_at`, between a minute and an hour; the setting names one exactly by Apple ID or instance
+  id, never a region, and empty uses the first ready account), `models.ts` Apple resources → MyGo shapes.
 - Pages: `browse.ts` (home, charts, recently added), `search.ts`, `library.ts`, `pages.ts` (album/artist/playlist),
   `stations.ts`, `lyrics.ts` (TTML).
 - Playing: `playback.ts` only maps a track ID to `{trackId, kind, quality}`; `remote.ts` sends that to the
@@ -110,8 +110,9 @@ The bundle runs in MyGo's moejs runtime, not Node:
 - Errors the app should act on carry a code: `fail("signIn" | "setup" | "unavailable" | "unsupported", message)`.
 - `host.storage` keys: `mediaUserToken`, `givenToken` (the `mediaUserToken` setting last signed in with, for accounts
   the sign-in window can't sign in to), `storefront`, `profile` (name and picture, a day), `devToken`, `covers`,
-  `quality` (the app's last asked), `wrapperAccount` (the source, wrapper and account named, the token it gave and
-  when to ask again).
+  `quality` (the app's last asked), `wrapperAccount` (the wrapper sign-ins remembered, keyed by their `of`:
+  effective local/remote source, wrapper address and account named, each with the token it gave and when to ask
+  again).
 
 ## Conventions
 

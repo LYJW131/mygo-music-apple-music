@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 const storage = new Map<string, unknown>();
-const settings: Record<string, string> = { wrapper: "http://wrapper.example", source: "remote" };
+const settings: Record<string, string> = { wrapper: "http://wrapper.example", source: "wrapper" };
 const jwt = `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`;
 storage.set("devToken", jwt);
 
@@ -142,16 +142,33 @@ mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit)
 const { account, signIn, signOut, retryWrapper } = await import("../src/account.ts");
 const { me } = await import("../src/api.ts");
 
-const reset = () => {
+const reset = (overrides: Record<string, string> = {}) => {
+  for (const key of Object.keys(settings)) delete settings[key];
+  Object.assign(
+    settings,
+    { wrapper: "http://wrapper.example", source: "wrapper", wrapperAccount: "a@example.com" },
+    overrides,
+  );
+  storage.clear();
+  storage.set("devToken", jwt);
+  tokens = { "a@example.com": "tokA1", "b@example.com": "tokB1" };
+  next = 0;
+  wrapperDown = false;
+  localSupported = true;
+  localLoggedInToken = "";
+  accepted.clear();
+  for (const token of ["tokA1", "tokA2", "tokA3", "tokB1", "tokLocal1", "tokLocal2"]) accepted.add(token);
   asked.length = 0;
   openedURLs.length = 0;
   prompted.length = 0;
   retryWrapper();
 };
 
+const storedWrapperAccounts = () => (storage.get("wrapperAccount") ?? {}) as Record<string, any>;
+const remoteKey = (account = "a@example.com") => `remote\nhttp://wrapper.example\n${account}`;
+
 test("the account named is signed in with, and the wrapper asked once", async () => {
   reset();
-  settings.wrapperAccount = "a@example.com";
   next = Math.floor(Date.now() / 1000) + 1800;
   assert.equal((await account())?.name, "tokA1");
   assert.equal(storage.get("mediaUserToken"), "tokA1");
@@ -162,17 +179,16 @@ test("the account named is signed in with, and the wrapper asked once", async ()
   );
 });
 
-test("naming another account signs out of the first and in as it, forgetting what was kept", async () => {
-  reset();
-  settings.wrapperAccount = "b@example.com";
+test("naming another account signs out of the first and in as it", async () => {
+  reset({ wrapperAccount: "b@example.com" });
   const a = await account();
   assert.deepEqual(a && { id: a.id, name: a.name }, { id: "jp", name: "tokB1" });
   assert.equal(storage.get("mediaUserToken"), "tokB1");
+  assert.equal(storedWrapperAccounts()[remoteKey("b@example.com")]?.token, "tokB1");
 });
 
-test("an empty account name uses the wrapper\'s first account, and one named nowhere is setup", async () => {
-  reset();
-  settings.wrapperAccount = "";
+test("an empty account name uses the wrapper's first account, and one named nowhere is setup", async () => {
+  reset({ wrapperAccount: "" });
   assert.equal((await account())?.name, "tokA1");
   assert.equal(storage.get("mediaUserToken"), "tokA1");
   settings.wrapperAccount = "c@example.com";
@@ -185,26 +201,31 @@ test("an empty account name uses the wrapper\'s first account, and one named now
 
 test("signed out, the account stays signed out until signing in", async () => {
   reset();
-  settings.wrapperAccount = "a@example.com";
   assert.equal((await account())?.name, "tokA1");
   signOut();
   assert.equal(await account(), null);
   assert.equal((await signIn())?.name, "tokA1");
 });
 
-test("a token given in the settings goes first", async () => {
+test("a token given in the settings is the account, with the wrapper only decrypting", async () => {
   reset();
   settings.mediaUserToken = "tokB1";
   assert.equal((await account())?.id, "jp");
   assert.equal(storage.get("mediaUserToken"), "tokB1");
   assert.equal(storage.has("wrapperAccount"), false);
+  assert.equal(
+    asked.some((a) => a.startsWith("token")),
+    false,
+  );
   settings.mediaUserToken = "";
   storage.delete("profile");
   assert.equal((await account())?.name, "tokA1");
+  assert.equal(storedWrapperAccounts()[remoteKey()]?.token, "tokA1");
 });
 
 test("a token Apple refuses is asked for again, and the request made again with the new one", async () => {
   reset();
+  assert.equal((await account())?.name, "tokA1");
   accepted.delete("tokA1");
   tokens = { ...tokens, "a@example.com": "tokA2" };
   await me("/library/songs");
@@ -220,18 +241,19 @@ test("a token Apple refuses is asked for again, and the request made again with 
 
 test("once the wrapper has refreshed the token, it's asked again, in the background", async () => {
   reset();
-  storage.set("wrapperAccount", { ...(storage.get("wrapperAccount") as object), next: Date.now() - 1 });
+  assert.equal((await account())?.name, "tokA1");
+  const all = storedWrapperAccounts();
+  all[remoteKey()] = { ...all[remoteKey()], next: Date.now() - 1 };
+  storage.set("wrapperAccount", all);
   tokens = { ...tokens, "a@example.com": "tokA3" };
-  accepted.add("tokA3");
   await me("/library/songs");
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(storage.get("mediaUserToken"), "tokA3");
-  assert.equal((storage.get("wrapperAccount") as { next: number }).next > Date.now() + 50_000, true);
+  assert.equal(storedWrapperAccounts()[remoteKey()]?.next > Date.now() + 50_000, true);
 });
 
 test("a wrapper not answering isn't asked again within a minute, but signing in asks it", async () => {
-  reset();
-  settings.wrapperAccount = "b@example.com";
+  reset({ wrapperAccount: "b@example.com" });
   wrapperDown = true;
   assert.equal(await account(), null);
   assert.equal(await account(), null);
@@ -240,22 +262,36 @@ test("a wrapper not answering isn't asked again within a minute, but signing in 
   assert.equal((await signIn())?.id, "jp");
 });
 
-test("dual-mode local wrapper login opens browser 2FA UI, waits for completion, and stores local FromWrapper", async () => {
-  reset();
-  signOut();
-  storage.delete("wrapperAccount");
-  settings.wrapper = "";
-  settings.wrapperAccount = "";
-  settings.source = "local";
-  localLoggedInToken = "";
-
+test("built-in wrapper login uses its native sign-in RPC, ignores a media-user-token, and stores local state", async () => {
+  reset({ wrapper: "", wrapperAccount: "", mediaUserToken: "tokB1" });
   const acc = await signIn();
   assert.equal(acc?.name, "tokLocal1");
   assert.equal(storage.get("mediaUserToken"), "tokLocal1");
   assert.deepEqual(openedURLs, []);
   assert.equal(prompted.length, 0);
   assert.ok(asked.includes("wrapperSignIn"));
-  const saved = storage.get("wrapperAccount") as { source?: string; token?: string };
-  assert.equal(saved.source, "local");
-  assert.equal(saved.token, "tokLocal1");
+  const saved = storedWrapperAccounts()["local\n\n"];
+  assert.equal(saved?.source, "local");
+  assert.equal(saved?.token, "tokLocal1");
+});
+
+test("remote and built-in wrapper sign-ins are remembered separately", async () => {
+  reset();
+  assert.equal((await account())?.name, "tokA1");
+
+  settings.wrapper = "";
+  assert.equal(await account(), null);
+  assert.equal((await signIn())?.name, "tokLocal1");
+  assert.equal(storage.get("mediaUserToken"), "tokLocal1");
+
+  settings.wrapper = "http://wrapper.example";
+  storage.delete("profile");
+  assert.equal((await account())?.name, "tokA1");
+  assert.equal(storage.get("mediaUserToken"), "tokA1");
+  assert.deepEqual(
+    asked.filter((a) => a === "token a@example.com"),
+    ["token a@example.com"],
+  );
+  assert.equal(storedWrapperAccounts()[remoteKey()]?.token, "tokA1");
+  assert.equal(storedWrapperAccounts()["local\n\n"]?.token, "tokLocal1");
 });

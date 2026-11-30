@@ -11,13 +11,13 @@
 1. 点上面的徽章，MyGo Music 会问是否安装；或者在「设置 → 插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。
 2. 来源选择 **Apple Music**。
 3. 在「设置 → 插件 → Apple Music」里允许启动程序。插件自带的 `amhelper` 在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。没有 `amhelper` 的平台（如 Windows arm64）无法播放。
-4. 选择**登录来源**，用有效订阅的 Apple 账户登录。网页登录播放 AAC；无损需要 wrapper。账户用通行密钥或安全密钥登录的，见[下文](#media-user-token)。
+4. 选择**登录来源**，用有效订阅的 Apple 账户登录。网页登录播放 AAC；**Wrapper（无损）**填 **Wrapper 地址** 用远程 wrapper，留空用内置 wrapper。账户用通行密钥或安全密钥登录的，见[下文](#media-user-token)。
 
 <a id="media-user-token"></a>
 
 ### 用 media-user-token 登录
 
-Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wrapper 时忽略这一项。MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里登录，再把令牌交给插件：
+Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填了 **Wrapper 地址** 时，它就是登录账户，wrapper 只负责解密。使用内置 wrapper 时忽略这一项。MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里登录，再把令牌交给插件：
 
 1. 在已经登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），「Application / 存储 → Cookies → `https://music.apple.com`」里复制 `media-user-token` 的值。
 2. 粘贴到「设置 → 插件 → Apple Music → **Media User Token**」。也可以直接粘贴整段 Cookie。
@@ -28,7 +28,7 @@ Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wr
 
 ### 用 wrapper 里的账户登录
 
-远程 wrapper 模式下，**Wrapper 账户** 填写 wrapper 里账户的 Apple ID 或实例 ID，不能用地区代码；留空使用第一个可用账户。插件向 wrapper 获取并刷新这个账户的令牌。此模式下填了 **Media User Token** 则以它为准，wrapper 只负责解密。
+选择 **Wrapper（无损）** 并填了 **Wrapper 地址** 后，**Wrapper 账户** 填写 wrapper 里账户的 Apple ID 或实例 ID，不能用地区代码；留空使用第一个可用账户。插件向 wrapper 获取并刷新这个账户的令牌。此时填了 **Media User Token** 则以它为准，wrapper 只负责解密。
 
 ## 功能
 
@@ -54,8 +54,8 @@ Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wr
 
 插件附带 `amdl-vz`，用 macOS 的虚拟化框架在本机起一个轻量虚拟机运行 wrapper-manager，不用另外部署。
 
-1. **登录来源**选择**内置 Wrapper（无损）**。
-2. 在打开的窗口里登录 Apple 账户，需要时输入双重认证验证码。
+1. **登录来源**选择 **Wrapper（无损）**，并清空 **Wrapper 地址**。
+2. 点登录，在打开的窗口里登录 Apple 账户，需要时输入双重认证验证码。
 3. 在**音质**里选要播的档位。
 
 虚拟机只在要用时启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
@@ -63,7 +63,7 @@ Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wr
 ### 远程 wrapper
 
 1. 部署一个 wrapper-manager（见下表）并登录你的 Apple Music 账户（不一定要与应用中的账户一致，但地区不同时有可能无法获取对应音轨流和密钥）。
-2. **登录来源**选择**远程 Wrapper（无损）**，填 **Wrapper 地址**；wrapper 检查密钥时再填 **Wrapper 密钥**。
+2. **登录来源**选择 **Wrapper（无损）**，填 **Wrapper 地址**；wrapper 检查密钥时再填 **Wrapper 密钥**。
 3. 在**音质**里选要播的档位。
 
 | 你的情况                                                            | 怎么部署                                                                                                                                                                                                  |
@@ -135,14 +135,14 @@ Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wr
 
 **账户、歌词、界面**
 
-| 功能                                  | MyGo Music + 本插件                         | Ringo                         | 插件缺它的原因     |
-| ------------------------------------- | ------------------------------------------- | ----------------------------- | ------------------ |
-| 网页登录、填令牌、用 wrapper 里的账户 | ✅                                          | ✅                            |                    |
-| 内置本地 wrapper（macOS，Apple 芯片） | ✅                                          | ✅                            |                    |
-| 多个账户                              | 部分：一次一个，换账户要在设置里填 Apple ID | ✅ 点选切换                   | 设置没有列表       |
-| 逐字歌词、翻译                        | ✅                                          | ✅                            |                    |
-| 没有时间轴的歌词                      | 部分：能显示，但停在最后一行                | ✅ 从头阅读                   | 歌词               |
-| 界面和文案                            | MyGo Music 自己的                           | 按 Apple Music 重排，用它的词 | 只交数据，不画界面 |
+| 功能                                      | MyGo Music + 本插件                                      | Ringo                         | 插件缺它的原因     |
+| ----------------------------------------- | -------------------------------------------------------- | ----------------------------- | ------------------ |
+| 网页登录、填令牌、用远程 wrapper 里的账户 | ✅                                                       | ✅                            |                    |
+| 内置本地 wrapper（macOS，Apple 芯片）     | ✅                                                       | ✅                            |                    |
+| 多个账户                                  | 部分：一次一个，远程 wrapper 换账户要在设置里填 Apple ID | ✅ 点选切换                   | 设置没有列表       |
+| 逐字歌词、翻译                            | ✅                                                       | ✅                            |                    |
+| 没有时间轴的歌词                          | 部分：能显示，但停在最后一行                             | ✅ 从头阅读                   | 歌词               |
+| 界面和文案                                | MyGo Music 自己的                                        | 按 Apple Music 重排，用它的词 | 只交数据，不画界面 |
 
 <a id="limits"></a>
 

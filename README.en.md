@@ -15,16 +15,17 @@ the built-in or a remote wrapper plays Hi-Res Lossless ALAC up to 24-bit/192 kHz
 3. Allow Apple Music to start programs in Settings > Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
    on this machine and plays them itself, not through MyGo Music's player, so its 48 kHz output doesn't apply and
    there's no ffmpeg to install. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
-4. Choose a **Sign-in Source** and sign in with an Apple account that has a subscription. Web sign-in plays AAC; a
-   wrapper is needed for lossless. For an account that signs in with a passkey or security key, see
-   [below](#media-user-token).
+4. Choose a **Sign-in Source** and sign in with an Apple account that has a subscription. Web sign-in plays AAC;
+   **Wrapper (lossless)** uses a remote wrapper when **Wrapper Address** is filled and the built-in one when it is
+   empty. For an account that signs in with a passkey or security key, see [below](#media-user-token).
 
 <a id="media-user-token"></a>
 
 ### Signing in with a media-user-token
 
-A Media User Token replaces sign-in in the web and remote-wrapper modes; it is ignored with the built-in wrapper.
-MyGo Music's sign-in window can't use passkeys, so sign in in your own browser and give the plugin its token:
+A Media User Token replaces web sign-in; with **Wrapper (lossless)** and **Wrapper Address** filled, it is the
+account and the wrapper only decrypts. It is ignored with the built-in wrapper. MyGo Music's sign-in window can't use
+passkeys, so sign in in your own browser and give the plugin its token:
 
 1. On [music.apple.com](https://music.apple.com), signed in, open the developer tools (F12) and copy the value of
    `media-user-token` under Application (Storage) > Cookies > `https://music.apple.com`.
@@ -37,9 +38,10 @@ one.
 
 ### Signing in with the wrapper's account
 
-In remote-wrapper mode, **Wrapper Account** names an account already logged in to the wrapper: exactly its Apple ID or
-instance ID, never a region. Empty uses the first ready account. The plugin asks the wrapper for that account's token,
-and the wrapper refreshes it. A **Media User Token** set in this mode is used instead, with the wrapper only decrypting.
+With **Wrapper (lossless)** chosen and **Wrapper Address** filled, **Wrapper Account** names an account already
+logged in to the wrapper: exactly its Apple ID or instance ID, never a region. Empty uses the first ready account.
+The plugin asks the wrapper for that account's token, and the wrapper refreshes it. A **Media User Token** set here
+is used instead, with the wrapper only decrypting.
 
 ## Features
 
@@ -72,7 +74,7 @@ from it, decrypts the song on this machine as it downloads, and plays it.
 The plugin comes with `amdl-vz`, which runs wrapper-manager in a small virtual machine through macOS's Virtualization
 framework, with nothing else to deploy.
 
-1. Choose **Built-in Wrapper (Lossless)** as the **Sign-in Source**.
+1. Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
 2. Sign in in the window that opens, entering a two-factor code if asked.
 3. Choose a level in **Audio Quality**.
 
@@ -83,8 +85,8 @@ no memory in between.
 
 1. Run a wrapper-manager (see below) and sign in to your Apple Music account in it (it needn't be the account in the
    app, but in a different country or region some songs and their keys may not be available).
-2. Choose **Remote Wrapper (Lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set **Wrapper Key** if
-   the wrapper checks one.
+2. Choose **Wrapper (lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set **Wrapper Key** if the
+   wrapper checks one.
 3. Choose a level in **Audio Quality**.
 
 | You have                                                           | Run                                                                                                                                                                                                                          |
@@ -164,14 +166,14 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 
 **Accounts, lyrics, interface**
 
-| Feature                                                                 | MyGo Music + this plugin                                             | Ringo                                   | Why the plugin lacks it               |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------- | ------------------------------------- |
-| Signing in on the web, with a token, or as an account the wrapper holds | ✅                                                                   | ✅                                      |                                       |
-| The built-in local wrapper (macOS on Apple silicon)                     | ✅                                                                   | ✅                                      |                                       |
-| Several accounts                                                        | Partly: one at a time, switched by an Apple ID typed in the settings | ✅ switched with a click                | Settings have no lists                |
-| Lyrics word by word, translations                                       | ✅                                                                   | ✅                                      |                                       |
-| Lyrics without any timing                                               | Partly: shown, but staying on the last line                          | ✅ readable from the top                | Lyrics                                |
-| Interface and wording                                                   | MyGo Music's own                                                     | Laid out as Apple Music's, in its words | It hands over data, and draws nothing |
+| Feature                                                               | MyGo Music + this plugin                                              | Ringo                                   | Why the plugin lacks it               |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------- | ------------------------------------- |
+| Signing in on the web, with a token, or as a remote wrapper's account | ✅                                                                    | ✅                                      |                                       |
+| The built-in local wrapper (macOS on Apple silicon)                   | ✅                                                                    | ✅                                      |                                       |
+| Several accounts                                                      | Partly: one at a time, a remote wrapper account typed in the settings | ✅ switched with a click                | Settings have no lists                |
+| Lyrics word by word, translations                                     | ✅                                                                    | ✅                                      |                                       |
+| Lyrics without any timing                                             | Partly: shown, but staying on the last line                           | ✅ readable from the top                | Lyrics                                |
+| Interface and wording                                                 | MyGo Music's own                                                      | Laid out as Apple Music's, in its words | It hands over data, and draws nothing |
 
 <a id="limits"></a>
 

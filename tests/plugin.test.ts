@@ -127,7 +127,8 @@ test("upgrading from 0.3.x with a Wrapper Address keeps the remote wrapper and i
   const { api } = await load({ settings, storage, withoutHelper: true });
   await api.setSetting({ key: "wrapperAccount", value: "" });
   assert.equal(storage.get("legacyRemote"), true);
-  assert.equal((storage.get("wrapperAccount") as { of: string }).of, "remote\nhttp://127.0.0.1:9\n");
+  const remembered = storage.get("wrapperAccount") as Record<string, { of: string }>;
+  assert.equal(remembered["remote\nhttp://127.0.0.1:9\n"]?.of, "remote\nhttp://127.0.0.1:9\n");
   assert.equal(storage.get("mediaUserToken"), "FromWrapper");
 
   // Choosing a Sign-in Source ends the fallback: web sign-in drops the wrapper's account.
@@ -193,9 +194,24 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
     matchSampleRate.options!.map((o) => o.value),
     ["", "off"],
   );
+  assert.deepEqual(
+    manifestSettings.map((s) => s.key),
+    [
+      "source",
+      "audioQuality",
+      "soundCheck",
+      "matchSampleRate",
+      "songCache",
+      "listeningHistory",
+      "wrapper",
+      "wrapperKey",
+      "wrapperAccount",
+      "mediaUserToken",
+    ],
+  );
   const sourceSetting = manifestSettings.find((s) => s.key === "source")!;
   assert.deepEqual(
     sourceSetting.options!.map((o) => o.value),
-    ["", "local", "remote"],
+    ["", "wrapper"],
   );
 });

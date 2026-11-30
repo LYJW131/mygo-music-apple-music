@@ -1,8 +1,10 @@
 // Signing in follows the source setting: Apple's web sign-in without a
-// wrapper, the built-in wrapper's sign-in window, or a remote wrapper's held
-// account. A media-user-token replaces sign-in in the web and remote modes.
+// wrapper, or the wrapper mode the Wrapper Address selects. An address means
+// the remote wrapper's held account; no address means the built-in wrapper's
+// sign-in window. A media-user-token replaces sign-in on the web, and is the
+// account with a remote wrapper while the wrapper only decrypts.
 
-import { currentSource, reconfigure } from "./amhelper.ts";
+import { currentWrapperMode, reconfigure } from "./amhelper.ts";
 import { me, storefront } from "./api.ts";
 import { art } from "./artwork.ts";
 import { UA, WEB } from "./constants.ts";
@@ -13,9 +15,11 @@ import type { Account } from "./types/music.ts";
 import { codeOf, fail, t } from "./util.ts";
 import {
   askWrapper,
-  type FromWrapper,
+  rememberWrapperAccount,
   shouldUseLocalWrapper,
   signInLocalWrapper,
+  signOutWrapperAccounts,
+  wrapperAccounts,
   wrapperAndAccount,
 } from "./wrapperaccount.ts";
 
@@ -35,8 +39,18 @@ function keep(token: string): void {
   void reconfigure();
 }
 
+function forgetActive(): void {
+  host.storage.remove("mediaUserToken");
+  host.storage.remove("storefront");
+  host.storage.remove("profile");
+  forgetLibrary();
+  resetRemoteState();
+  void reconfigure();
+}
+
 export function givenToken(): string {
-  if (currentSource() === "local") return "";
+  // The built-in wrapper's sign-in window is the only sign-in it accepts.
+  if (currentWrapperMode() === "local") return "";
   let given = host.setting("mediaUserToken").trim();
   const cookie = given.replace(/^cookie:\s*/i, "");
   if (/(^|[\s;])media-user-token=/.test(cookie)) given = cookieValue(cookie, "media-user-token");
@@ -46,38 +60,70 @@ export function givenToken(): string {
 export function useGivenToken(): void {
   const given = givenToken();
   const used = host.storage.get<string>("givenToken") ?? "";
-  if (given === used) return;
+  if (given === used) {
+    // The setting wins again after a wrapper sign-in was active in between,
+    // except after the listener explicitly signed out with it.
+    if (
+      given &&
+      host.storage.get<string>("mediaUserToken") !== given &&
+      host.storage.get<string>("givenTokenSignedOut") !== given
+    ) {
+      keep(given);
+    }
+    return;
+  }
   if (given && /[\s;,]/.test(given)) {
     throw fail("setup", t("That isn't a media-user-token: paste the value of the media-user-token cookie"));
   }
   if (given) {
+    host.storage.remove("givenTokenSignedOut");
     host.storage.set("givenToken", given);
     keep(given);
     return;
   }
   host.storage.remove("givenToken");
-  if (host.storage.get<string>("mediaUserToken") === used) signOut();
+  host.storage.remove("givenTokenSignedOut");
+  if (used && host.storage.get<string>("mediaUserToken") === used) forgetActive();
 }
 
 let failed: { of: string; at: number } | null = null;
 const RETRY_AFTER = 60 * 1000;
 
 export async function useWrapperAccount(force = false): Promise<void> {
-  const kept = host.storage.get<FromWrapper>("wrapperAccount");
-  const wanted = currentSource() === "remote" && !givenToken() ? wrapperAndAccount() : "";
-  // Keep a local-wrapper sign-in alive even when wrapperAccount setting is empty.
-  if (kept && kept.source === "local" && !givenToken() && kept.of === wrapperAndAccount() && !force) return;
-  if (kept && kept.of === wanted && !force) return;
-  if (kept) {
-    host.storage.remove("wrapperAccount");
-    if (host.storage.get<string>("mediaUserToken") === kept.token) signOut();
+  const all = wrapperAccounts();
+  const mode = currentWrapperMode();
+  const wanted = mode !== "none" && !givenToken() ? wrapperAndAccount() : "";
+  const active = host.storage.get<string>("mediaUserToken") ?? "";
+
+  if (!wanted) {
+    // A wrapper account is not a web sign-in; a filled media-user-token is
+    // put back by useGivenToken instead.
+    if (!givenToken() && active && Object.values(all).some((one) => one.token === active)) forgetActive();
+    return;
   }
-  if (!wanted) return;
+
+  const kept = all[wanted];
+  if (kept && !force) {
+    if (kept.signedOut) {
+      if (active) forgetActive();
+      return;
+    }
+    if (active !== kept.token) keep(kept.token);
+    return;
+  }
+
+  // The source chooses the sign-in strictly: until this wrapper mode has one,
+  // the account of another source doesn't stand in for it. The built-in
+  // wrapper never signs itself in without the listener asking it to.
+  if (!kept || kept.signedOut) {
+    if (active) forgetActive();
+  }
+  if (mode !== "remote") return;
   if (!force && failed?.of === wanted && Date.now() - failed.at < RETRY_AFTER) return;
   try {
     const got = await askWrapper();
     failed = null;
-    host.storage.set("wrapperAccount", got);
+    rememberWrapperAccount(got);
     keep(got.token);
   } catch (e) {
     failed = { of: wanted, at: Date.now() };
@@ -91,9 +137,9 @@ export function retryWrapper(): void {
 }
 
 export async function signIn(): Promise<Account | null> {
-  if (await shouldUseLocalWrapper()) {
+  if (shouldUseLocalWrapper()) {
     const got = await signInLocalWrapper();
-    host.storage.set("wrapperAccount", got);
+    rememberWrapperAccount(got);
     keep(got.token);
     try {
       return await account();
@@ -105,7 +151,7 @@ export async function signIn(): Promise<Account | null> {
       );
     }
   }
-  if (currentSource() === "remote" && !givenToken()) {
+  if (currentWrapperMode() === "remote" && !givenToken()) {
     await useWrapperAccount(true);
     try {
       return await account();
@@ -118,6 +164,7 @@ export async function signIn(): Promise<Account | null> {
     }
   }
   if (givenToken()) {
+    host.storage.remove("givenTokenSignedOut");
     useGivenToken();
     keep(givenToken());
     try {
@@ -131,9 +178,6 @@ export async function signIn(): Promise<Account | null> {
         ),
       );
     }
-  }
-  if (currentSource() === "remote") {
-    throw fail("setup", t("Set the Wrapper Address, or paste a Media User Token, to sign in with a remote wrapper"));
   }
   if (!host.webSignIn) throw fail("unsupported", t("This version of MyGo Music can't show Apple's sign-in page"));
   const { cookie } = await host.webSignIn({
@@ -149,12 +193,10 @@ export async function signIn(): Promise<Account | null> {
 }
 
 export function signOut(): void {
-  host.storage.remove("mediaUserToken");
-  host.storage.remove("storefront");
-  host.storage.remove("profile");
-  forgetLibrary();
-  resetRemoteState();
-  void reconfigure();
+  const active = host.storage.get<string>("mediaUserToken") ?? "";
+  if (active && active === givenToken()) host.storage.set("givenTokenSignedOut", active);
+  signOutWrapperAccounts();
+  forgetActive();
 }
 
 interface Profile {

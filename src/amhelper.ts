@@ -6,7 +6,8 @@
 import { fail, type FailCode, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
-export type SourceMode = "" | "local" | "remote";
+export type SourceMode = "" | "wrapper";
+export type WrapperMode = "none" | "local" | "remote";
 
 export interface HelloResult {
   version: string;
@@ -80,14 +81,17 @@ export function matchSampleRateEnabled(): boolean {
 
 export function currentSource(): SourceMode {
   const mode = host.setting("source").trim().toLowerCase();
-  if (mode === "local" || mode === "remote") return mode as SourceMode;
-  return legacyRemote() ? "remote" : "";
+  // 0.4.0's short-lived local/remote choices are accepted as the wrapper
+  // choice they became; the address now decides which kind of wrapper.
+  if (mode === "wrapper" || mode === "local" || mode === "remote") return "wrapper";
+  return legacyRemote() ? "wrapper" : "";
 }
 
 // Before Sign-in Source existed (0.3.x), a Wrapper Address alone meant
-// "play lossless through this wrapper". Listeners upgrading with one set
-// keep that until they pick a source themselves: checked once, remembered
-// in storage, and dropped by setSetting as soon as Sign-in Source is chosen.
+// "play lossless through this wrapper". Listeners upgrading with one set land
+// in wrapper mode until they pick a source themselves: checked once,
+// remembered in storage, and dropped by setSetting as soon as Sign-in Source
+// is chosen.
 const LEGACY_CHECKED = "sourceChecked";
 const LEGACY_REMOTE = "legacyRemote";
 
@@ -114,7 +118,11 @@ export function forgetLegacySource(): void {
   host.storage.remove(LEGACY_REMOTE);
 }
 
-export const hasRemoteWrapper = (): boolean => currentSource() === "remote" && !!host.setting("wrapper").trim();
+/** The wrapper mode the settings mean: remote with an address, built-in without one. */
+export function currentWrapperMode(): WrapperMode {
+  if (currentSource() !== "wrapper") return "none";
+  return host.setting("wrapper").trim() ? "remote" : "local";
+}
 
 const program = () => (host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper");
 
@@ -134,20 +142,22 @@ export function onHelperEvent(listener: (ev: HelperEvent) => void): () => void {
 
 /** Whether a local or remote wrapper is configured/available for lossless playback. */
 export function hasWrapper(): boolean {
-  const mode = currentSource();
-  if (mode === "remote") return hasRemoteWrapper();
+  const mode = currentWrapperMode();
+  if (mode === "remote") return true;
   if (mode === "local") return cachedHello ? cachedHello.localWrapperSupported : true;
   return false;
 }
 
 function buildConfig(): Record<string, unknown> {
+  const wrapperMode = currentWrapperMode();
   return {
     dataDir: host.dataDir,
     pluginDir: host.dir,
-    wrapperMode: currentSource() || "none",
-    wrapperUrl: host.setting("wrapper").trim(),
-    wrapperKey: host.setting("wrapperKey").trim(),
-    wrapperAccount: host.setting("wrapperAccount").trim(),
+    wrapperMode,
+    wrapperUrl: wrapperMode === "remote" ? host.setting("wrapper").trim() : "",
+    wrapperKey: wrapperMode === "remote" ? host.setting("wrapperKey").trim() : "",
+    wrapperAccount: wrapperMode === "remote" ? host.setting("wrapperAccount").trim() : "",
+    manualUserToken: wrapperMode === "remote" && !!host.setting("mediaUserToken").trim(),
     audioQuality: currentAudioQuality(),
     soundCheck: soundCheckEnabled(),
     matchSampleRate: matchSampleRateEnabled(),

@@ -64,14 +64,15 @@ type remoteServer struct {
 	resolver *playback.Resolver
 	reporter *activity.Reporter
 
-	cfgMu          sync.Mutex
-	audioQuality   string
-	wrapperAccount string
-	coversDir      string
-	userToken      string
-	devToken       string
-	storefront     string
-	listenHistory  bool
+	cfgMu           sync.Mutex
+	audioQuality    string
+	wrapperAccount  string
+	manualUserToken bool
+	coversDir       string
+	userToken       string
+	devToken        string
+	storefront      string
+	listenHistory   bool
 
 	closeOnce sync.Once
 }
@@ -159,6 +160,23 @@ func (s *remoteServer) writeJSONL(v any) {
 
 func (s *remoteServer) emitEvent(ev map[string]any) {
 	s.writeJSONL(ev)
+}
+
+// remoteWrapperError makes a network failure of the configured remote wrapper
+// a setup error. In particular it never falls through to the local wrapper:
+// the TypeScript side configures exactly one effective mode.
+func (s *remoteServer) remoteWrapperError(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if s.wrapper.Mode() != "remote" {
+		return err
+	}
+	var coded *wrapperhost.Error
+	if errors.As(err, &coded) {
+		return err
+	}
+	return &rpcError{Code: "setup", Message: "can't reach the wrapper; check the wrapper address and key"}
 }
 
 func (s *remoteServer) replyOK(id *int64, result any) {
@@ -335,7 +353,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		}
 		tok, err := s.wrapper.Token(s.ctx, acct)
 		if err != nil {
-			return nil, err
+			return nil, s.remoteWrapperError(err)
 		}
 		return map[string]any{
 			"token":     tok.Token,
@@ -348,7 +366,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 	case "accounts":
 		accts, mode, err := s.wrapper.Accounts(s.ctx)
 		if err != nil {
-			return nil, err
+			return nil, s.remoteWrapperError(err)
 		}
 		return map[string]any{"accounts": accts, "mode": mode}, nil
 	case "wrapperStatus":
@@ -401,7 +419,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		return map[string]any{"url": u}, nil
 	case "wake":
 		if err := s.wrapper.Wake(s.ctx); err != nil {
-			return nil, err
+			return nil, s.remoteWrapperError(err)
 		}
 		return map[string]any{"ok": true}, nil
 	default:
@@ -417,6 +435,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		WrapperURL       string `json:"wrapperUrl"`
 		WrapperKey       string `json:"wrapperKey"`
 		WrapperAccount   string `json:"wrapperAccount"`
+		ManualUserToken  bool   `json:"manualUserToken"`
 		AudioQuality     string `json:"audioQuality"`
 		SoundCheck       *bool  `json:"soundCheck"`
 		MatchSampleRate  *bool  `json:"matchSampleRate"`
@@ -434,6 +453,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		s.audioQuality = strings.ToLower(strings.TrimSpace(p.AudioQuality))
 	}
 	s.wrapperAccount = strings.TrimSpace(p.WrapperAccount)
+	s.manualUserToken = p.ManualUserToken
 	if p.UserToken != "" {
 		s.userToken = p.UserToken
 	}
@@ -649,9 +669,9 @@ func (s *remoteServer) newPlaybackResolver(dataDir string) (*playback.Resolver, 
 		},
 		MediaUserToken: func(ctx context.Context, refresh bool) (string, error) {
 			s.cfgMu.Lock()
-			tok, account := s.userToken, s.wrapperAccount
+			tok, account, manual := s.userToken, s.wrapperAccount, s.manualUserToken
 			s.cfgMu.Unlock()
-			if refresh {
+			if refresh && !manual {
 				if got, err := s.wrapper.Token(ctx, account); err == nil && strings.TrimSpace(got.Token) != "" {
 					tok = strings.TrimSpace(got.Token)
 					s.cfgMu.Lock()

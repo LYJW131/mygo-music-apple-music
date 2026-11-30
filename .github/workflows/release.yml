@@ -55,6 +55,34 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: git diff --exit-code
+      - name: Bundle Linux x86_64 native wrapper runtime
+        env:
+          NATIVE_LITE_REPO: ${{ vars.NATIVE_LITE_REPO || 'AMDL-Web/native-lite' }}
+          NATIVE_LITE_REF: ${{ vars.NATIVE_LITE_REF || 'main' }}
+          NATIVE_LITE_DIST_LINUX_URL: ${{ vars.NATIVE_LITE_DIST_LINUX_URL }}
+          WRAPPER_REPO: ${{ vars.WRAPPER_REPO || 'AMDL-Web/wrapper' }}
+          WRAPPER_REF: ${{ vars.WRAPPER_REF || 'amdl' }}
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.so')"
+          mkdir -p _deps
+          git clone --depth 1 --branch "$WRAPPER_REF" "https://github.com/${WRAPPER_REPO}.git" _deps/wrapper
+          export WRAPPER_MANAGER_DIR="$PWD/_deps/wrapper/manager"
+          if [ -n "${NATIVE_LITE_DIST_LINUX_URL:-}" ]; then
+            mkdir -p _deps/native-dist
+            curl -fsSL "$NATIVE_LITE_DIST_LINUX_URL" | tar -xz -C _deps/native-dist
+            export NATIVE_DIST_DIR=$(find _deps/native-dist -maxdepth 2 -type f -name native-lite-server -printf '%h\n' | head -n1)
+            node scripts/bundle-native.ts --platform linux-amd64
+            NATIVE_LINUX_BUNDLE_DIR=dist/plugin node scripts/package.ts --only-linux-amd64
+          elif git clone --depth 1 --branch "$NATIVE_LITE_REF" "https://github.com/${NATIVE_LITE_REPO}.git" _deps/native-lite 2>/dev/null; then
+            export NATIVE_LITE_DIR="$PWD/_deps/native-lite"
+            export NATIVE_RUNTIME_SRC=download
+            node scripts/bundle-native.ts --platform linux-amd64
+            NATIVE_LINUX_BUNDLE_DIR=dist/plugin node scripts/package.ts --only-linux-amd64
+          else
+            echo "::notice::native-lite source/dist not published yet; shipping standard linux-amd64 plugin zip"
+          fi
+          rm -rf _deps
       - name: Check the zip
         working-directory: dist/release
         run: sha256sum --check ./*.sha256

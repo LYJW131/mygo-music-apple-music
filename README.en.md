@@ -2,8 +2,9 @@
 
 [![Install in MyGo Music](docs/install-badge.en.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music), as 256 kbps AAC, and optionally as
-Hi-Res Lossless ALAC up to 24-bit/192 kHz (set up [below](#lossless)).
+Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music). Without a wrapper it plays 256 kbps
+AAC; with one, Hi-Res Lossless ALAC up to 24-bit/192 kHz, Dolby Atmos and HE-AAC. On macOS with Apple silicon the
+plugin brings its own local wrapper, with nothing to set up (see [below](#lossless)).
 
 [中文](README.md)
 
@@ -12,11 +13,13 @@ Hi-Res Lossless ALAC up to 24-bit/192 kHz (set up [below](#lossless)).
 1. Click the badge above, and MyGo Music asks to install it; or paste `https://github.com/LYJW131/mygo-music-apple-music` in
    Settings > Plugins > `+`.
 2. Choose **Apple Music** as the source.
-3. Sign in with an Apple account that has a subscription. For an account that signs in with a passkey or security key,
+3. Allow Apple Music to start programs in Settings > Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
+   on this machine and plays them itself, not through MyGo Music's player, so its 48 kHz output doesn't apply and
+   there's no ffmpeg to install. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
+4. Sign in with an Apple account that has a subscription. On macOS with Apple silicon and no **Wrapper Address** set,
+   signing in opens the built-in wrapper's local sign-in page in your browser (two-factor codes work), and the same
+   account then plays lossless; see [below](#lossless). For an account that signs in with a passkey or security key,
    see [below](#media-user-token).
-4. Allow Apple Music to start programs in Settings > Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
-   on this machine and MyGo Music plays them itself, with nothing else to install; only on a platform it doesn't come
-   for, such as Windows on arm64, does it play through [ffmpeg](https://ffmpeg.org), which you install.
 
 <a id="media-user-token"></a>
 
@@ -53,11 +56,13 @@ the account's Apple ID in **Wrapper Account**. The plugin asks the wrapper for t
 - Playing songs you uploaded to your library (through `amhelper`).
 - Full lyrics, word by word where Apple has them, with translations. The account shows your Apple Music name and
   picture.
-- Optional lossless, falling back to AAC when it isn't set up or a song can't be had.
-- With MyGo Music's Settings > Playback > **Even Out Loudness** on, songs play as loud as each other, by the loudness
-  Apple measured of each.
-- Songs played in MyGo Music count toward your listening history as in Apple's own apps, and those played from an album
-  or playlist page show in Recently Played; type `off` in the plugin's **Use Listening History** setting to stop it.
+- Optional Lossless, Hi-Res Lossless, Dolby Atmos (for headphones or speakers) and HE-AAC, falling back to AAC without
+  a wrapper or when a song can't be had.
+- The plugin's **Sound Check** setting (on by default) plays songs as loud as each other, by the track and album
+  loudness Apple measured.
+- Songs played in MyGo Music count toward your listening history as in Apple's own apps: pausing, resuming, seeking and
+  playing out are reported at the real position, and songs played from an album or playlist page show in Recently
+  Played. Type `off` in the plugin's **Use Listening History** setting to stop it.
 
 <a id="lossless"></a>
 
@@ -66,15 +71,28 @@ the account's Apple ID in **Wrapper Account**. The plugin asks the wrapper for t
 ### How it works
 
 It needs a `wrapper` signed in to an account with a subscription. The plugin's own `amhelper` gets the key templates
-from it, decrypts the song on this machine as it downloads, and hands it to MyGo Music.
+from it, decrypts the song on this machine as it downloads, and plays it.
 
-### Setting up
+### The built-in local wrapper (macOS on Apple silicon)
+
+The plugin comes with `amdl-vz`, which runs wrapper-manager in a small virtual machine through macOS's Virtualization
+framework, with nothing else to deploy.
+
+1. Leave **Wrapper Mode** on **Automatic** (or choose **Local (Built-in Wrapper)**), and **Wrapper Address** empty.
+2. Sign in, on the local sign-in page that opens in your browser, entering a two-factor code if asked. You stay signed
+   in after that.
+3. Choose a level in the plugin's **Audio Quality** setting.
+
+The virtual machine starts only when it's needed (in a second or two) and shuts down after 5 idle minutes, so it holds
+no memory in between.
+
+### A remote wrapper
 
 1. Run a wrapper-manager (see below) and sign in to your Apple Music account in it (it needn't be the account in the
    app, but in a different country or region some songs and their keys may not be available).
 2. In Settings > Plugins > Apple Music, set **Wrapper Address**, and **Wrapper Key** if the wrapper is behind a gateway
-   that checks one.
-3. Set MyGo Music's quality to **Lossless**.
+   that checks one. With an address set, **Automatic** mode uses it.
+3. Choose a level in the plugin's **Audio Quality** setting.
 
 | You have                                                           | Run                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,11 +103,12 @@ from it, decrypts the song on this machine as it downloads, and hands it to MyGo
 
 - A wrapper-manager holds up to 10 accounts and picks the one for the song's country or region.
 - Whoever reaches the wrapper's port can use your account: don't expose a wrapper to the internet without a key.
-- The plugin's **Lossless Quality** setting chooses the level: **Hi-Res Lossless** (the default) plays each song at
-  the best it has, up to 24-bit/192 kHz; **Lossless** keeps to 24-bit/48 kHz. From MyGo Music 0.1.23 it is a menu;
-  before, a text field: leave it empty for Hi-Res Lossless, or type `lossless`.
-- MyGo Music's audio output runs at 48 kHz: Hi-Res Lossless above that is brought down to 48 kHz on its way out (see
-  [The output's sample rate](#limits)); the **Lossless** level is never brought down.
+- The plugin's **Audio Quality** setting: **Hi-Res Lossless** (the default) plays each song at the best it has, up to
+  24-bit/192 kHz; **Lossless** keeps to 24-bit/48 kHz; **Dolby Atmos (Headphones)** and **Dolby Atmos (Speakers)** are
+  Apple's binaural and downmixed versions; **High Efficiency** is HE-AAC; **High Quality** is 256 kbps AAC, without a
+  wrapper. An older **Lossless Quality** setting of `lossless` carries over as **Lossless**.
+- `amhelper` plays each song at its own sample rate. On macOS, **Match Hardware Sample Rate** (on by default) also
+  sets the output device to it, and puts it back on quitting.
 
 <a id="ringo"></a>
 
@@ -98,7 +117,8 @@ from it, decrypts the song on this machine as it downloads, and hands it to MyGo
 [Ringo](https://github.com/LYJW131/ringo) is another project by the same author: a standalone Apple Music client
 forked from MyGo Music, with this plugin's Apple Music code rewritten in Go and built into it.
 
-Both ask Apple for the same things. They differ in one way: the plugin can only hand MyGo Music data through its plugin
+Both ask Apple for the same things, and decrypt, play and run the wrapper with the same code, from
+[amcore-go](https://github.com/AMDL-Web/amcore-go). They differ in one way: the plugin can only hand MyGo Music data through its plugin
 interface, while Ringo can change the app itself.
 
 Each row below is one feature. ✅ is there, ❌ isn't, and "Partly" says what's short. The last column is why the
@@ -106,25 +126,25 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 
 **Playing and quality**
 
-| Feature                                       | MyGo Music + this plugin                       | Ringo                                                  | Why the plugin lacks it  |
-| --------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------ | ------------------------ |
-| 256 kbps AAC                                  | ✅                                             | ✅                                                     |                          |
-| Lossless and Hi-Res Lossless (with a wrapper) | ✅ two levels, chosen in the plugin's settings | ✅ two levels                                          |                          |
-| High Efficiency (HE-AAC, 64 kbps)             | ✅                                             | ✅                                                     |                          |
-| Dolby Atmos for headphones or speakers        | ❌                                             | ✅                                                     | Audio formats            |
-| Songs you uploaded                            | ✅                                             | ✅                                                     |                          |
-| Even Out Loudness                             | ✅                                             | ✅                                                     |                          |
-| The quality playing, in the player bar        | ❌                                             | ✅                                                     | Audio formats            |
-| Output at the song's own sample rate          | ❌ everything is resampled to 48 kHz           | ✅ and on macOS the output device can be set to it too | The output's sample rate |
-| Autoplay (similar songs once the queue ends)  | ❌                                             | ✅                                                     | Autoplay                 |
+| Feature                                       | MyGo Music + this plugin                               | Ringo                                                  | Why the plugin lacks it |
+| --------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------ | ----------------------- |
+| 256 kbps AAC                                  | ✅                                                     | ✅                                                     |                         |
+| Lossless and Hi-Res Lossless (with a wrapper) | ✅ two levels, chosen in the plugin's settings         | ✅ two levels                                          |                         |
+| High Efficiency (HE-AAC, 64 kbps)             | ✅                                                     | ✅                                                     |                         |
+| Dolby Atmos for headphones or speakers        | ✅                                                     | ✅                                                     |                         |
+| Songs you uploaded                            | ✅                                                     | ✅                                                     |                         |
+| Sound Check                                   | ✅                                                     | ✅                                                     |                         |
+| The quality playing, in the player bar        | ❌                                                     | ✅                                                     | Showing the quality     |
+| Output at the song's own sample rate          | ✅ and on macOS the output device can be set to it too | ✅ and on macOS the output device can be set to it too |                         |
+| Autoplay (similar songs once the queue ends)  | ❌                                                     | ✅                                                     | Autoplay                |
 
 **Listening history** (with Use Listening History on)
 
 | Feature                                      | MyGo Music + this plugin                  | Ringo                   | Why the plugin lacks it |
 | -------------------------------------------- | ----------------------------------------- | ----------------------- | ----------------------- |
 | A song starting                              | ✅                                        | ✅                      |                         |
-| Pausing, resuming, seeking, ending, quitting | ❌ the song before is timed by the clock  | ✅ at the real position | Playback events         |
-| The album or playlist a song plays from      | Partly: guessed from the page last opened | ✅                      | Playback events         |
+| Pausing, resuming, seeking, ending, quitting | ✅ at the real position                   | ✅ at the real position |                         |
+| The album or playlist a song plays from      | Partly: guessed from the page last opened | ✅                      | Where a song plays from |
 
 **Pages**
 
@@ -153,7 +173,7 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 | Feature                                                                 | MyGo Music + this plugin                                             | Ringo                                   | Why the plugin lacks it               |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------- | ------------------------------------- |
 | Signing in on the web, with a token, or as an account the wrapper holds | ✅                                                                   | ✅                                      |                                       |
-| The built-in local wrapper (macOS on Apple silicon)                      | ✅                                                                   | ✅                                      |                                       |
+| The built-in local wrapper (macOS on Apple silicon)                     | ✅                                                                   | ✅                                      |                                       |
 | Several accounts                                                        | Partly: one at a time, switched by an Apple ID typed in the settings | ✅ switched with a click                | Settings have no lists                |
 | Lyrics word by word, translations                                       | ✅                                                                   | ✅                                      |                                       |
 | Lyrics without any timing                                               | Partly: shown, but staying on the last line                          | ✅ readable from the top                | Lyrics                                |
@@ -166,11 +186,11 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 MyGo Music is a player for many sources, and its plugin interface asks a source for songs, pages and audio. These aren't
 things the plugin left out, but things the interface doesn't give it yet:
 
-- **Playback events**: MyGo Music calls `played` once, as a song starts, with its ID only: it doesn't say when a song
-  is paused, sought in, played out or quit, nor which album or playlist it's played from. The plugin times the song
-  before by the clock, and takes the album or playlist page last opened that has the song as where it's played from;
-  played afterwards from somewhere that doesn't say, such as a search or an artist's page, it's counted to that album
-  or playlist.
+- **Where a song plays from**: MyGo Music asks the plugin to play a song by its ID only, without saying which album or
+  playlist it's played from. The plugin takes the album or playlist page last opened that has the song as where it's
+  played from; played afterwards from somewhere that doesn't say, such as a search or an artist's page, it's counted
+  to that album or playlist. Pausing, seeking and playing out are known to the plugin's own player, and reported at
+  the real position.
 - **Layouts and motion artwork**: a page's sections have no layout of their own, MyGo Music lays them out by what they
   hold; albums and playlists have no field for a video cover, and an album has nowhere for sections besides its songs.
 - **What's in the library**: a song has no field saying whether it's in the library, and there's no call to add one
@@ -178,8 +198,8 @@ things the plugin left out, but things the interface doesn't give it yet:
 - **Settings have no lists**: from MyGo Music 0.1.23 a setting can be a switch or a menu (the lossless levels are
   one), but a menu's choices are written into the plugin ahead of time: there is no list that could show the accounts
   a wrapper holds, so switching accounts still means typing an Apple ID.
-- **Audio formats**: there is no decoder for Dolby Atmos (EC-3); a stream has no sample rate or bit depth to say,
-  and nowhere in the interface to show a quality.
+- **Showing the quality**: MyGo Music's remote playback state has no sample rate or bit depth to say, and there's
+  nowhere in the interface to show a quality.
 - **Lyrics**: of lyrics without any timing, MyGo Music drops LRC lines without a time, and lines all at 0 stay on the
   last one.
 - **Autoplay**: once the queue ends, the app asks the plugin for nothing more (only stations do), so there's no
@@ -190,16 +210,10 @@ Others come from what a plugin is:
 - **It hands over data, and draws nothing**: how a page looks, where its buttons are and the words on them are MyGo
   Music's; the plugin only names what it hands over (from MyGo Music 0.1.24 that includes the titles of the Favorite Songs
   and Library Albums pages), not words like "Save" or "Like" on buttons and notices, and is asked for a page only as it's opened.
-- **The output's sample rate**: the audio is played by MyGo Music's player, whose output runs at 48 kHz: every other
-  rate is resampled to it, and a 96 kHz Hi-Res Lossless song reaches the device at 48 kHz. From MyGo Music 0.1.24 it is
-  low-pass filtered before going down; 0.1.21 to 0.1.23 don't filter, and what it has above 24 kHz folds back into
-  what is heard. The plugin only hands over audio and can't
-  change that; Ringo changed the player, and plays each song at its own rate.
 - **Where it runs**: in MyGo Music's JavaScript runtime, 30 seconds a call at most, in at most 256 MB, without Node's
-  APIs. Decrypting songs and fetching the ones you uploaded is done in `amhelper`, which comes with the plugin.
+  APIs. Decrypting, fetching and playing songs is done in `amhelper`, which comes with the plugin.
 - **The helper needs allowing**: `amhelper` is a program of its own, which you allow the plugin to start in its
-  settings. On a platform it doesn't come for, such as Windows on arm64, songs play through ffmpeg, songs you uploaded
-  don't play, loudness isn't evened out, and covers are kept through ffmpeg.
+  settings. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
 
 ## Keeping up with MyGo Music
 

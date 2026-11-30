@@ -141,7 +141,7 @@ test("the check reads the list of what the plugin can't do from the README, and 
     for (const reason of reasonsGiven(section)) assert.ok(names.includes(reason), `${readme}: ${reason} isn't listed`);
   }
   const section = limitsSection(file("README.md"))!;
-  assert.ok(limitNames(section).includes("播放事件"));
+  assert.ok(limitNames(section).includes("播放来源"));
   assert.doesNotMatch(section, /跟随 MyGo Music 更新/);
   assert.equal(limitsSection("# Apple Music\n\n## 功能\n"), null);
 });

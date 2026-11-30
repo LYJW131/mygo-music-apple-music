@@ -233,8 +233,8 @@ release, which MyGo offers you as an update.
   (`universal-activity-service.itunes.apple.com`) as each song starts which song it is, how long it is, how long the
   one before played and the album or playlist it's guessed to play from, as the web player at music.apple.com does.
 - The wrapper key is kept in the plugin's settings and only sent to the wrapper address set. `amhelper` listens on this
-  machine only, under a random path, and keeps the keys and songs it worked out in the plugin's data, and the last 20
-  songs you uploaded that played.
+  machine only, under a random path, and keeps the keys, stream information and songs played in the plugin's data
+  (up to 2 GB of songs, least recently played dropped first), and the last 20 songs you uploaded that played.
 
 ## License
 

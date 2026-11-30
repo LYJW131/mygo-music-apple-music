@@ -2,7 +2,7 @@
 
 [![在 MyGo Music 中安装](docs/install-badge.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放。网页登录播放 256 kbps AAC；内置或远程 wrapper 可以播放至高 24-bit/192 kHz 的 ALAC 高解析度无损、杜比全景声和 HE-AAC。
+在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放 Apple Music。插件内置原生 wrapper（[native-lite](https://github.com/AMDL-Web/native-lite)），在支持平台（macOS Apple 芯片、Windows x64、Linux x64）直接登录 Apple 账户即可播放至高 24-bit/192 kHz 的 ALAC 高解析度无损、杜比全景声和 HE-AAC，无需虚拟机或额外部署；也支持网页登录（256 kbps AAC）和远程 wrapper。
 
 [English](README.en.md)
 
@@ -11,13 +11,18 @@
 1. 点上面的徽章，MyGo Music 会问是否安装；或者在「设置 → 插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。
 2. 来源选择 **Apple Music**。
 3. 在「设置 → 插件 → Apple Music」里允许启动程序。插件自带的 `amhelper` 在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。没有 `amhelper` 的平台（如 Windows arm64）无法播放。
-4. 选择**登录来源**，用有效订阅的 Apple 账户登录。网页登录播放 AAC；**Wrapper（无损）**填 **Wrapper 地址** 用远程 wrapper，留空用内置 wrapper。账户用通行密钥或安全密钥登录的，见[下文](#media-user-token)。
+4. 登录账户（推荐直接用内置本地 wrapper 播放无损）：
+   - **登录来源**选择 **Wrapper（无损）**，**Wrapper 地址**保持留空。
+   - 点登录，在弹出的登录窗口里输入有效订阅的 Apple ID、密码，按提示输入双重认证验证码即可。
+   - 内置 wrapper 基于 `wrapper-manager` 与 [native-lite](https://github.com/AMDL-Web/native-lite) 原生运行，不需要虚拟机或 Docker；只在播放或登录时按需启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
+
+如果只需要 256 kbps AAC，或者所在平台暂不支持内置 wrapper，也可以在**登录来源**里选择网页登录，或改用下方的令牌 / 远程 wrapper 方式。
 
 <a id="media-user-token"></a>
 
-### 用 media-user-token 登录
+### 其他登录方式：media-user-token
 
-Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填了 **Wrapper 地址** 时，它就是登录账户，wrapper 只负责解密。使用内置 wrapper 时忽略这一项。MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里登录，再把令牌交给插件：
+Media User Token 可代替网页登录（播放 AAC）；选择 **Wrapper（无损）** 且填了 **Wrapper 地址** 时，它就是登录账户，远程 wrapper 只负责解密。使用内置本地 wrapper 时会忽略这一项。若账户启用了通行密钥或安全密钥，可在自己的浏览器里登录后把令牌交给插件：
 
 1. 在已经登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），「Application / 存储 → Cookies → `https://music.apple.com`」里复制 `media-user-token` 的值。
 2. 粘贴到「设置 → 插件 → Apple Music → **Media User Token**」。也可以直接粘贴整段 Cookie。
@@ -26,9 +31,9 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 <a id="wrapper-account"></a>
 
-### 用 wrapper 里的账户登录
+### 其他登录方式：远程 wrapper 里的账户
 
-选择 **Wrapper（无损）** 并填了 **Wrapper 地址** 后，**Wrapper 账户** 填写 wrapper 里账户的 Apple ID 或实例 ID，不能用地区代码；留空使用第一个可用账户。插件向 wrapper 获取并刷新这个账户的令牌。此时填了 **Media User Token** 则以它为准，wrapper 只负责解密。
+如果希望复用已部署的远程 `wrapper-manager`，选择 **Wrapper（无损）** 并填好 **Wrapper 地址**（需要时填 **Wrapper 密钥**）后，**Wrapper 账户** 填写远程 wrapper 里账户的 Apple ID 或实例 ID（不能填地区代码），留空则使用第一个可用账户。插件向远程 wrapper 获取并刷新这个账户的令牌；此时若同时填了 **Media User Token**，则以令牌账户为准，远程 wrapper 只负责解密。
 
 ## 功能
 
@@ -44,23 +49,21 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 <a id="lossless"></a>
 
-## 播放无损/高解析度无损音频
+## 无损、高解析度无损与音质设置
 
-### 原理
+### 内置本地 wrapper（默认推荐，原生运行）
 
-需要一个 `wrapper`，登录可用订阅账户。插件自带的 `amhelper` 拿到密钥模板后，在本机边下载边解密，并直接出声。
+插件默认通过内置的 `wrapper-manager` 与 [native-lite](https://github.com/AMDL-Web/native-lite) 在本机原生运行 Apple Music 解密服务（支持 macOS Apple 芯片、Windows x64 与 Linux x64，无需虚拟机或 Docker）。`amhelper` 拿到密钥模板后在本机边下载边解密并直接出声：
 
-### 内置本地 wrapper（原生运行，无需虚拟机）
+1. **登录来源**选 **Wrapper（无损）**，**Wrapper 地址**保持留空。
+2. 登录 Apple 账户并完成双重认证。
+3. 在**音质**里选要播的档位（默认**高解析度无损**）。
 
-插件内置 `wrapper-manager` 与 [native-lite](https://github.com/AMDL-Web/native-lite)，在本机直接以原生进程运行解密与登录服务，不再需要虚拟机或 Docker，也不用额外部署（目前 macOS Apple 芯片已完整支持，Windows / Linux x86_64 原生支持推进中）。
+本地 wrapper 按需启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
 
-1. **登录来源**选择 **Wrapper（无损）**，并清空 **Wrapper 地址**。
-2. 点登录，在打开的窗口里登录 Apple 账户，需要时输入双重认证验证码。
-3. 在**音质**里选要播的档位。
+### 远程 wrapper（可选）
 
-本地 wrapper 只在要用时启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
-
-### 远程 wrapper
+如果希望在服务器或另一台机器上统一托管多账户，或当前设备架构没有内置 wrapper，可以填远程 wrapper：
 
 1. 部署一个 wrapper-manager（见下表）并登录你的 Apple Music 账户（不一定要与应用中的账户一致，但地区不同时有可能无法获取对应音轨流和密钥）。
 2. **登录来源**选择 **Wrapper（无损）**，填 **Wrapper 地址**；wrapper 检查密钥时再填 **Wrapper 密钥**。
@@ -153,14 +156,14 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 **账户、歌词、界面**
 
-| 功能                                      | MyGo Music + 本插件                                      | Ringo                                       | 插件缺它的原因     |
-| ----------------------------------------- | -------------------------------------------------------- | ------------------------------------------- | ------------------ |
-| 网页登录、填令牌、用远程 wrapper 里的账户 | ✅                                                       | ✅                                          |                    |
-| 内置本地 wrapper（原生运行，无需虚拟机）  | ✅ macOS Apple 芯片已支持，Win/Linux 推进中              | ✅ macOS Apple 芯片已支持，Win/Linux 推进中 |                    |
-| 多个账户                                  | 部分：一次一个，远程 wrapper 换账户要在设置里填 Apple ID | ✅ 点选切换                                 | 设置没有列表       |
-| 逐字歌词、翻译                            | ✅                                                       | ✅                                          |                    |
-| 没有时间轴的歌词                          | 部分：能显示，但停在最后一行                             | ✅ 从头阅读                                 | 歌词               |
-| 界面和文案                                | MyGo Music 自己的                                        | 按 Apple Music 重排，用它的词               | 只交数据，不画界面 |
+| 功能                                      | MyGo Music + 本插件                                      | Ringo                                     | 插件缺它的原因     |
+| ----------------------------------------- | -------------------------------------------------------- | ----------------------------------------- | ------------------ |
+| 网页登录、填令牌、用远程 wrapper 里的账户 | ✅                                                       | ✅                                        |                    |
+| 内置本地 wrapper（原生运行，无需虚拟机）  | ✅ macOS Apple 芯片 / Win x64 / Linux x64                | ✅ macOS Apple 芯片 / Win x64 / Linux x64 |                    |
+| 多个账户                                  | 部分：一次一个，远程 wrapper 换账户要在设置里填 Apple ID | ✅ 点选切换                               | 设置没有列表       |
+| 逐字歌词、翻译                            | ✅                                                       | ✅                                        |                    |
+| 没有时间轴的歌词                          | 部分：能显示，但停在最后一行                             | ✅ 从头阅读                               | 歌词               |
+| 界面和文案                                | MyGo Music 自己的                                        | 按 Apple Music 重排，用它的词             | 只交数据，不画界面 |
 
 <a id="limits"></a>
 

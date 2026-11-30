@@ -130,6 +130,22 @@
       "help": "Keep played songs for faster replays."
     },
     {
+      "key": "listeningHistory",
+      "label": "Use Listening History",
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "On"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ],
+      "help": "Add plays to Recently Played and Replay."
+    },
+    {
       "key": "wrapper",
       "label": "Wrapper Address",
       "help": "Remote wrapper URL. Remote mode only.",
@@ -153,22 +169,6 @@
       "type": "password",
       "help": "Use this token instead of sign-in. Web and remote modes only.",
       "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
-    },
-    {
-      "key": "listeningHistory",
-      "label": "Use Listening History",
-      "type": "select",
-      "options": [
-        {
-          "value": "",
-          "label": "On"
-        },
-        {
-          "value": "off",
-          "label": "Off"
-        }
-      ],
-      "help": "Add plays to Recently Played and Replay."
     }
   ],
   "navigation": [

@@ -2,7 +2,7 @@
 
 [![在 MyGo Music 中安装](docs/install-badge.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放。没有 wrapper 时播放 256 kbps AAC；配上 wrapper，可以播放至高 24-bit/192 kHz 的 ALAC 高解析度无损、杜比全景声和 HE-AAC。macOS（Apple 芯片）上插件自带本地 wrapper，不用另外部署（[见下文](#lossless)）。
+在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放。网页登录播放 256 kbps AAC；内置或远程 wrapper 可以播放至高 24-bit/192 kHz 的 ALAC 高解析度无损、杜比全景声和 HE-AAC。
 
 [English](README.en.md)
 
@@ -11,13 +11,13 @@
 1. 点上面的徽章，MyGo Music 会问是否安装；或者在「设置 → 插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。
 2. 来源选择 **Apple Music**。
 3. 在「设置 → 插件 → Apple Music」里允许启动程序。插件自带的 `amhelper` 在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。没有 `amhelper` 的平台（如 Windows arm64）无法播放。
-4. 点登录，使用有效订阅的 Apple 账户登录。macOS（Apple 芯片）上没填 **Wrapper 地址** 时，点登录会在浏览器里打开内置 wrapper 的本地登录页（支持双重认证），登录后同一个账户也用于播放无损，见[下文](#lossless)。账户用通行密钥或安全密钥登录的，见[下文](#media-user-token)。
+4. 选择**登录来源**，用有效订阅的 Apple 账户登录。网页登录播放 AAC；无损需要 wrapper。账户用通行密钥或安全密钥登录的，见[下文](#media-user-token)。
 
 <a id="media-user-token"></a>
 
 ### 用 media-user-token 登录
 
-MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里登录，再把令牌交给插件：
+Media User Token 可代替网页登录或远程 wrapper 登录；使用内置 wrapper 时忽略这一项。MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里登录，再把令牌交给插件：
 
 1. 在已经登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），「Application / 存储 → Cookies → `https://music.apple.com`」里复制 `media-user-token` 的值。
 2. 粘贴到「设置 → 插件 → Apple Music → **Media User Token**」。也可以直接粘贴整段 Cookie。
@@ -28,10 +28,7 @@ MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里
 
 ### 用 wrapper 里的账户登录
 
-已经在 [wrapper-manager](#lossless) 里登录了自己的账户，就不用在插件里再登录一次，在 **Wrapper 账户** 里填这个账户的 Apple ID。插件通过 `amhelper` 向 wrapper 要这个账户的 media-user-token，wrapper 自己定期刷新令牌。需要 [AMDL-Web](https://github.com/AMDL-Web) 的 [wrapper](https://github.com/AMDL-Web/wrapper)。
-
-- **多个账户**：填自己的 Apple ID 即可指定用哪一个，也可以填国家或地区代码（如 `jp`），用 wrapper 里该地区第一个可用的账户。
-- 同时填了 **Media User Token** 时以它为准。清空 **Wrapper 账户** 即退出登录。
+远程 wrapper 模式下，**Wrapper 账户** 填写 wrapper 里账户的 Apple ID 或实例 ID，不能用地区代码；留空使用第一个可用账户。插件向 wrapper 获取并刷新这个账户的令牌。此模式下填了 **Media User Token** 则以它为准，wrapper 只负责解密。
 
 ## 功能
 
@@ -43,7 +40,7 @@ MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里
 - 完整歌词支持，有逐字时间的按字显示，显示翻译。账户显示你的 Apple Music 名称和头像。
 - 可选无损、高解析度无损、杜比全景声（耳机版、扬声器版）和 HE-AAC，没有 wrapper 或获取失败时自动回退到 AAC。
 - 插件设置里的**音量平衡**（默认开）按 Apple 测得的单曲和专辑响度，让每首歌一样响。
-- 在 MyGo Music 里播放的歌曲会像在 Apple 自己的 App 里一样计入收听历史记录：暂停、继续、拖动、播完都按实际播放位置上报，从专辑或歌单页播放的会出现在「最近播放」里。可在插件设置的「使用收听历史记录」里填 `off` 关闭。
+- 在 MyGo Music 里播放的歌曲会像在 Apple 自己的 App 里一样计入收听历史记录：暂停、继续、拖动、播完都按实际播放位置上报，从专辑或歌单页播放的会出现在「最近播放」里。可在插件设置的「使用收听历史记录」里选「关」。
 
 <a id="lossless"></a>
 
@@ -57,17 +54,17 @@ MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里
 
 插件附带 `amdl-vz`，用 macOS 的虚拟化框架在本机起一个轻量虚拟机运行 wrapper-manager，不用另外部署。
 
-1. **Wrapper 模式** 保持**自动**（或选**本地（内置 Wrapper）**），**Wrapper 地址** 留空。
-2. 点登录，在浏览器打开的本地登录页里登录 Apple 账户，需要时输入双重认证验证码。之后不用再登录。
-3. 在插件设置的**音质**里选要播的档位。
+1. **登录来源**选择**内置 Wrapper（无损）**。
+2. 在打开的窗口里登录 Apple 账户，需要时输入双重认证验证码。
+3. 在**音质**里选要播的档位。
 
 虚拟机只在要用时启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
 
 ### 远程 wrapper
 
 1. 部署一个 wrapper-manager（见下表）并登录你的 Apple Music 账户（不一定要与应用中的账户一致，但地区不同时有可能无法获取对应音轨流和密钥）。
-2. 在「设置 → 插件 → Apple Music」里填 **Wrapper 地址**，wrapper 放在要密钥的网关后面时再填 **Wrapper 密钥**。填了地址时，**自动**模式就用它。
-3. 在插件设置的**音质**里选要播的档位。
+2. **登录来源**选择**远程 Wrapper（无损）**，填 **Wrapper 地址**；wrapper 检查密钥时再填 **Wrapper 密钥**。
+3. 在**音质**里选要播的档位。
 
 | 你的情况                                                            | 怎么部署                                                                                                                                                                                                  |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -79,6 +76,7 @@ MyGo Music 的登录窗口不支持通行密钥，可以在自己的浏览器里
 - 一个 wrapper-manager 最多登录 10 个账户，按歌曲所在的国家或地区选账户。
 - 能访问 wrapper 端口的人都能使用你的账户，不要把没有密钥保护的 wrapper 暴露到公网。
 - 插件设置里的**音质**：**高解析度无损**（默认）按每首歌的最高规格，最高 24 位/192 kHz；**无损**不超过 24 位/48 kHz；**杜比全景声（耳机）**、**杜比全景声（扬声器）** 是 Apple 的双耳版和缩混版；**高效**是 HE-AAC；**高质量**是 256 kbps AAC，不用 wrapper。旧版**无损音质**设置填了 `lossless` 的，沿用为**无损**。
+- **歌曲缓存**保存播过的歌，重播更快；选「关」可停用。
 - `amhelper` 按每首歌自己的采样率输出。macOS 上**匹配硬件采样率**（默认开）还会把输出设备切到歌曲的采样率，退出时改回去。
 
 <a id="ringo"></a>
@@ -173,7 +171,7 @@ MyGo Music 发新版本后，会有一个自动化流程检查这个版本是否
 ## 隐私
 
 - media-user-token 以**明文形式**保存在个插件数据目录里，只发给 Apple，退出登录只删本机。在设置里填写的令牌也以明文保存在插件设置里。用 wrapper 里的账户登录时，令牌由 `amhelper` 从 wrapper 取来，同样保存在插件数据目录里。
-- 开启「使用收听历史记录」时（默认开启），每首歌开始播放时，插件把歌曲 ID、时长、播放了多久和推测的来源专辑或歌单发给 Apple（`universal-activity-service.itunes.apple.com`），和 Apple Music 网页版上报的一样。
+- 开启「使用收听历史记录」时（默认开启），`amhelper` 按暂停、拖动和播完的实际位置，把播放行为和插件推测的来源专辑或歌单发给 Apple（`universal-activity-service.itunes.apple.com`），和 Apple Music 网页版上报的一样。
 - Wrapper 密钥保存在插件设置里，只发给设置的 wrapper 地址。`amhelper` 只监听本机，要带随机路径才能访问；它在插件数据目录里缓存解密密钥、歌曲信息和播放过的歌（最多 2 GB，最久没播的先删），以及最近播放的 20 首你上传的歌曲。
 
 ## 许可证

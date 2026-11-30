@@ -33,11 +33,11 @@ and tests amhelper.
   and in the test together.
 - `src/api.ts` requests to amp-api (dev token + `media-user-token`, 401 retries once with a fresh dev token, and a
   refused token from the wrapper once after asking it again), `session.ts` tokens, `account.ts` sign-in (the
-  `mediaUserToken` setting first, for accounts with a passkey or security key, which the window can't use; then the
-  `wrapperAccount` setting; else the window), `wrapperaccount.ts` the token of an account the wrapper holds (amhelper's
-  `GET token?account=`, asked again a little after the wrapper's `next_refresh_at`, between a minute and an hour; a
-  wrapper-manager holds up to ten accounts, so the setting names one by Apple ID, instance id or region, never the first
-  that comes), `models.ts` Apple resources → MyGo shapes.
+  `mediaUserToken` setting in the web and remote modes, for accounts with a passkey or security key, which the window
+  can't use; then the source mode's wrapper flow), `wrapperaccount.ts` the token of an account the wrapper holds
+  (helper RPC `token`, asked again at the shared wrapperhost schedule, a little after the wrapper's `next_refresh_at`,
+  between a minute and an hour; the setting names one exactly by Apple ID or instance id, never a region, and empty
+  uses the first ready account), `models.ts` Apple resources → MyGo shapes.
 - Pages: `browse.ts` (home, charts, recently added), `search.ts`, `library.ts`, `pages.ts` (album/artist/playlist),
   `stations.ts`, `lyrics.ts` (TTML).
 - Playing: `playback.ts` only maps a track ID to `{trackId, kind, quality}`; `remote.ts` sends that to the
@@ -45,11 +45,10 @@ and tests amhelper.
   The helper's `amcore-go/playback` resolver does webPlayback, playlist choice, Widevine licensing in Go, upload
   blobstore lookup, FairPlay `/prepare`, quality fallback and persistent AAC/trait/negative caching. A song the
   listener uploaded (`i.…`) is kind `upload`; catalog songs are kind `catalog`.
-- Listening history: `activity.ts` answers `played`, which MyGo calls as a song starts, by posting a start to Apple's
-  play activity service as the web player's MusicKit does (`universal-activity-service.itunes.apple.com/play`), one
-  event to a request, with the previous song's end timed by the clock. The container (album or playlist) is guessed:
-  the page last opened that has the song (`prefetch.ts` `originOf`), else none. Durations come from `toTrack`. The
-  `listeningHistory` setting set to `off` stops it.
+- Listening history: the helper reports plays directly with `amcore-go/activity`, as the web player's MusicKit does
+  (`universal-activity-service.itunes.apple.com/play`), fed by real engine positions for start, pause, resume, seek and
+  end. TypeScript only sends the guessed container with each play request (`prefetch.ts` `originOf`) and the
+  `listeningHistory` setting with configure; setting it to `off` stops reporting.
 - Lossless: `lossless.ts` now keeps only wrapper availability and the browse/wake policy in TypeScript. The Go
   resolver chooses Atmos binaural/downmix, HE-AAC, ALAC and AAC fallback; Hi-Res uses the wrapper's master where
   needed and ordinary lossless can use the catalog `enhancedHls` master. Quality changes need no TypeScript cache
@@ -111,8 +110,8 @@ The bundle runs in MyGo's moejs runtime, not Node:
 - Errors the app should act on carry a code: `fail("signIn" | "setup" | "unavailable" | "unsupported", message)`.
 - `host.storage` keys: `mediaUserToken`, `givenToken` (the `mediaUserToken` setting last signed in with, for accounts
   the sign-in window can't sign in to), `storefront`, `profile` (name and picture, a day), `devToken`, `covers`,
-  `quality` (the app's last asked), `wrapperAccount` (the wrapper and account named, the token it gave and when to ask
-  again).
+  `quality` (the app's last asked), `wrapperAccount` (the source, wrapper and account named, the token it gave and
+  when to ask again).
 
 ## Conventions
 

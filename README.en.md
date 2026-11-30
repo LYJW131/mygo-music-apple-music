@@ -2,9 +2,8 @@
 
 [![Install in MyGo Music](docs/install-badge.en.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music). Without a wrapper it plays 256 kbps
-AAC; with one, Hi-Res Lossless ALAC up to 24-bit/192 kHz, Dolby Atmos and HE-AAC. On macOS with Apple silicon the
-plugin brings its own local wrapper, with nothing to set up (see [below](#lossless)).
+Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music). Web sign-in plays 256 kbps AAC;
+the built-in or a remote wrapper plays Hi-Res Lossless ALAC up to 24-bit/192 kHz, Dolby Atmos and HE-AAC.
 
 [中文](README.md)
 
@@ -16,16 +15,16 @@ plugin brings its own local wrapper, with nothing to set up (see [below](#lossle
 3. Allow Apple Music to start programs in Settings > Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
    on this machine and plays them itself, not through MyGo Music's player, so its 48 kHz output doesn't apply and
    there's no ffmpeg to install. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
-4. Sign in with an Apple account that has a subscription. On macOS with Apple silicon and no **Wrapper Address** set,
-   signing in opens the built-in wrapper's local sign-in page in your browser (two-factor codes work), and the same
-   account then plays lossless; see [below](#lossless). For an account that signs in with a passkey or security key,
-   see [below](#media-user-token).
+4. Choose a **Sign-in Source** and sign in with an Apple account that has a subscription. Web sign-in plays AAC; a
+   wrapper is needed for lossless. For an account that signs in with a passkey or security key, see
+   [below](#media-user-token).
 
 <a id="media-user-token"></a>
 
 ### Signing in with a media-user-token
 
-MyGo Music's sign-in window can't use passkeys. Sign in in your own browser instead, and give the plugin its token:
+A Media User Token replaces sign-in in the web and remote-wrapper modes; it is ignored with the built-in wrapper.
+MyGo Music's sign-in window can't use passkeys, so sign in in your own browser and give the plugin its token:
 
 1. On [music.apple.com](https://music.apple.com), signed in, open the developer tools (F12) and copy the value of
    `media-user-token` under Application (Storage) > Cookies > `https://music.apple.com`.
@@ -38,14 +37,9 @@ one.
 
 ### Signing in with the wrapper's account
 
-If your account is logged in to a [wrapper-manager](#lossless) already, you needn't sign in to the plugin as well: put
-the account's Apple ID in **Wrapper Account**. The plugin asks the wrapper for the account's media-user-token through
-`amhelper`, and the wrapper refreshes the token on its own. It needs [AMDL-Web](https://github.com/AMDL-Web)'s
-[wrapper](https://github.com/AMDL-Web/wrapper).
-
-- **Several accounts**: your Apple ID names the one to use, or a country or region code such as `jp` the wrapper's
-  first ready account there.
-- A **Media User Token** in the settings goes first. Emptying **Wrapper Account** signs you out.
+In remote-wrapper mode, **Wrapper Account** names an account already logged in to the wrapper: exactly its Apple ID or
+instance ID, never a region. Empty uses the first ready account. The plugin asks the wrapper for that account's token,
+and the wrapper refreshes it. A **Media User Token** set in this mode is used instead, with the wrapper only decrypting.
 
 ## Features
 
@@ -62,7 +56,7 @@ the account's Apple ID in **Wrapper Account**. The plugin asks the wrapper for t
   loudness Apple measured.
 - Songs played in MyGo Music count toward your listening history as in Apple's own apps: pausing, resuming, seeking and
   playing out are reported at the real position, and songs played from an album or playlist page show in Recently
-  Played. Type `off` in the plugin's **Use Listening History** setting to stop it.
+  Played. Choose **Off** in the plugin's **Use Listening History** setting to stop it.
 
 <a id="lossless"></a>
 
@@ -78,10 +72,9 @@ from it, decrypts the song on this machine as it downloads, and plays it.
 The plugin comes with `amdl-vz`, which runs wrapper-manager in a small virtual machine through macOS's Virtualization
 framework, with nothing else to deploy.
 
-1. Leave **Wrapper Mode** on **Automatic** (or choose **Local (Built-in Wrapper)**), and **Wrapper Address** empty.
-2. Sign in, on the local sign-in page that opens in your browser, entering a two-factor code if asked. You stay signed
-   in after that.
-3. Choose a level in the plugin's **Audio Quality** setting.
+1. Choose **Built-in Wrapper (Lossless)** as the **Sign-in Source**.
+2. Sign in in the window that opens, entering a two-factor code if asked.
+3. Choose a level in **Audio Quality**.
 
 The virtual machine starts only when it's needed (in a second or two) and shuts down after 5 idle minutes, so it holds
 no memory in between.
@@ -90,9 +83,9 @@ no memory in between.
 
 1. Run a wrapper-manager (see below) and sign in to your Apple Music account in it (it needn't be the account in the
    app, but in a different country or region some songs and their keys may not be available).
-2. In Settings > Plugins > Apple Music, set **Wrapper Address**, and **Wrapper Key** if the wrapper is behind a gateway
-   that checks one. With an address set, **Automatic** mode uses it.
-3. Choose a level in the plugin's **Audio Quality** setting.
+2. Choose **Remote Wrapper (Lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set **Wrapper Key** if
+   the wrapper checks one.
+3. Choose a level in **Audio Quality**.
 
 | You have                                                           | Run                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -107,6 +100,7 @@ no memory in between.
   24-bit/192 kHz; **Lossless** keeps to 24-bit/48 kHz; **Dolby Atmos (Headphones)** and **Dolby Atmos (Speakers)** are
   Apple's binaural and downmixed versions; **High Efficiency** is HE-AAC; **High Quality** is 256 kbps AAC, without a
   wrapper. An older **Lossless Quality** setting of `lossless` carries over as **Lossless**.
+- **Song Cache** keeps played songs for faster replays; choose **Off** to disable it.
 - `amhelper` plays each song at its own sample rate. On macOS, **Match Hardware Sample Rate** (on by default) also
   sets the output device to it, and puts it back on quitting.
 
@@ -229,9 +223,9 @@ release, which MyGo offers you as an update.
 - The media-user-token is kept **unencrypted** in the plugin's data and only sent to Apple. Signing out forgets it on
   this machine only. One given in the settings is kept unencrypted in the plugin's settings too, and one from the
   wrapper, which `amhelper` fetches, in the plugin's data.
-- With **Use Listening History** on (the default), the plugin tells Apple
-  (`universal-activity-service.itunes.apple.com`) as each song starts which song it is, how long it is, how long the
-  one before played and the album or playlist it's guessed to play from, as the web player at music.apple.com does.
+- With **Use Listening History** on (the default), `amhelper` tells Apple
+  (`universal-activity-service.itunes.apple.com`) what played, at the real pause, seek and end positions, with the
+  album or playlist the plugin guessed it played from, as the web player does.
 - The wrapper key is kept in the plugin's settings and only sent to the wrapper address set. `amhelper` listens on this
   machine only, under a random path, and keeps the keys, stream information and songs played in the plugin's data
   (up to 2 GB of songs, least recently played dropped first), and the last 20 songs you uploaded that played.

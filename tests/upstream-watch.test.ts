@@ -126,7 +126,7 @@ const unlocked = (limit: string, status: Unlocked["status"]): Unlocked => ({
   limit,
   features: "暂停、继续、拖动、播完、退出",
   upstream: "internal/plugin/host.go `paused`",
-  plugin: "src/activity.ts",
+  plugin: "helper/remote.go",
   evidence: "读了 host.go",
   status,
   why: "加导出 paused",

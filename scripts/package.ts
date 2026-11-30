@@ -2,8 +2,9 @@
 // in dist/release: mygo-music-apple-music-v<version>-<os>-<arch>.zip with
 // amhelper for that platform in bin/, and mygo-music-apple-music-v<version>.zip
 // without, for the others, which play AAC only. When NATIVE_LINUX_BUNDLE_DIR
-// is set, the linux-amd64 zip also carries bin/wrapper-manager and
-// native-runtime/ (built and fetched at release time, never stored in git).
+// or NATIVE_WINDOWS_BUNDLE_DIR is set, the matching platform zip also carries
+// bin/wrapper-manager(.exe) and native-runtime/ (built and fetched at release
+// time, never stored in git).
 
 import { zipSync, type Zippable } from "fflate";
 import { createHash } from "node:crypto";
@@ -23,24 +24,38 @@ async function walk(dir: string): Promise<string[]> {
 }
 
 // Read native bundle inputs before buildPlugin() clears dist/plugin (in case
-// NATIVE_LINUX_BUNDLE_DIR points at dist/plugin from scripts/bundle-native.ts).
+// either env var points at dist/plugin from scripts/bundle-native.ts).
 const mtime = new Date("2000-01-01T00:00:00Z");
-const nativeLinuxDir = process.env.NATIVE_LINUX_BUNDLE_DIR ? resolve(process.env.NATIVE_LINUX_BUNDLE_DIR) : "";
-const nativeLinuxFiles: Zippable = {};
-if (nativeLinuxDir) {
-  for (const sub of ["bin/wrapper-manager", "native-runtime"]) {
-    const target = join(nativeLinuxDir, sub);
+
+async function readNativeBundle(dir: string, managerRel: string, preserveUnixMode: boolean): Promise<Zippable> {
+  const files: Zippable = {};
+  if (!dir) return files;
+  const resolved = resolve(dir);
+  for (const sub of [managerRel, "native-runtime"]) {
+    const target = join(resolved, sub);
     const st = await stat(target);
     const paths = st.isDirectory() ? (await walk(target)).sort() : [target];
     for (const p of paths) {
-      const rel = relative(nativeLinuxDir, p).split("\\").join("/");
-      const mode = (await stat(p)).mode;
-      const isExec = (mode & 0o111) !== 0;
-      const attrs = ((isExec ? 0o100755 : 0o100644) << 16) >>> 0;
-      nativeLinuxFiles[rel] = [await readFile(p), { mtime, os: 3, attrs }];
+      const rel = relative(resolved, p).split("\\").join("/");
+      if (preserveUnixMode) {
+        const mode = (await stat(p)).mode;
+        const isExec = (mode & 0o111) !== 0;
+        const attrs = ((isExec ? 0o100755 : 0o100644) << 16) >>> 0;
+        files[rel] = [await readFile(p), { mtime, os: 3, attrs }];
+      } else {
+        files[rel] = [await readFile(p), { mtime }];
+      }
     }
   }
+  return files;
 }
+
+const nativeLinuxFiles = await readNativeBundle(process.env.NATIVE_LINUX_BUNDLE_DIR || "", "bin/wrapper-manager", true);
+const nativeWindowsFiles = await readNativeBundle(
+  process.env.NATIVE_WINDOWS_BUNDLE_DIR || "",
+  "bin/wrapper-manager.exe",
+  false,
+);
 
 await buildPlugin();
 const { version } = JSON.parse(await readFile(join(root, "plugin.json"), "utf8")) as { version: string };
@@ -77,7 +92,12 @@ for (const [os, arch] of targets) {
   const program = await readFile(await buildHelper(os, arch));
   // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
   const attrs = (0o100755 << 16) >>> 0;
-  const extra = os === "linux" && arch === "amd64" ? nativeLinuxFiles : {};
+  const extra =
+    os === "linux" && arch === "amd64"
+      ? nativeLinuxFiles
+      : os === "windows" && arch === "amd64"
+        ? nativeWindowsFiles
+        : {};
   await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
     ...plugin,
     ...extra,

@@ -69,17 +69,15 @@ is used instead, with the wrapper only decrypting.
 It needs a `wrapper` signed in to an account with a subscription. The plugin's own `amhelper` gets the key templates
 from it, decrypts the song on this machine as it downloads, and plays it.
 
-### The built-in local wrapper (macOS on Apple silicon)
+### The built-in local wrapper (native, no VM)
 
-The plugin comes with `amdl-vz`, which runs wrapper-manager in a small virtual machine through macOS's Virtualization
-framework, with nothing else to deploy.
+The plugin bundles `wrapper-manager` and [native-lite](https://github.com/AMDL-Web/native-lite), running decryption and sign-in natively on the host without a virtual machine, Docker, or any separate deployment (currently supported on macOS Apple silicon, with native Windows and Linux x86_64 support underway).
 
 1. Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
 2. Sign in in the window that opens, entering a two-factor code if asked.
 3. Choose a level in **Audio Quality**.
 
-The virtual machine starts only when it's needed (in a second or two) and shuts down after 5 idle minutes, so it holds
-no memory in between.
+The local wrapper starts only when needed (in a second or two) and shuts down after 5 idle minutes, so it holds no memory in between.
 
 ### A remote wrapper
 
@@ -113,9 +111,29 @@ no memory in between.
 [Ringo](https://github.com/LYJW131/ringo) is another project by the same author: a standalone Apple Music client
 forked from MyGo Music, with this plugin's Apple Music code rewritten in Go and built into it.
 
-Both ask Apple for the same things, and decrypt, play and run the wrapper with the same code, from
-[amcore-go](https://github.com/AMDL-Web/amcore-go). They differ in one way: the plugin can only hand MyGo Music data through its plugin
-interface, while Ringo can change the app itself.
+The underlying playback stack is now largely unified: both ask Apple for the same things, and share decryption, direct
+playback, Sound Check, listening history, and local/remote wrapper management through
+[amcore-go](https://github.com/AMDL-Web/amcore-go) and [native-lite](https://github.com/AMDL-Web/native-lite). The real
+difference is the UI layer: the plugin can only hand MyGo Music data through its plugin interface, while Ringo can
+change the app itself.
+
+### Visual differences (left: MyGo Music + plugin, right: Ringo)
+
+**Home & sidebar** (Apple Music 3:4 editorial cards, Pinned items, quality badge in the player bar)
+
+![Home & sidebar comparison: left MyGo Music + plugin, right Ringo](docs/compare/home.jpg)
+
+**Album page** (cover-tinted background, editorial notes, quality badges, library state, and related sections)
+
+![Album page comparison: left MyGo Music + plugin, right Ringo](docs/compare/album.jpg)
+
+**Artist page** (full-bleed hero header, bio, and Apple Music-style Top Songs)
+
+![Artist page comparison: left MyGo Music + plugin, right Ringo](docs/compare/artist.jpg)
+
+**Library** (sorting, favorites filter, in-page search, and sidebar Pinned items)
+
+![Library comparison: left MyGo Music + plugin, right Ringo](docs/compare/library.jpg)
 
 Each row below is one feature. ✅ is there, ❌ isn't, and "Partly" says what's short. The last column is why the
 plugin lacks it, by the name of the entry under [What the plugin can't do](#limits).
@@ -166,14 +184,14 @@ plugin lacks it, by the name of the entry under [What the plugin can't do](#limi
 
 **Accounts, lyrics, interface**
 
-| Feature                                                               | MyGo Music + this plugin                                              | Ringo                                   | Why the plugin lacks it               |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------- | ------------------------------------- |
-| Signing in on the web, with a token, or as a remote wrapper's account | ✅                                                                    | ✅                                      |                                       |
-| The built-in local wrapper (macOS on Apple silicon)                   | ✅                                                                    | ✅                                      |                                       |
-| Several accounts                                                      | Partly: one at a time, a remote wrapper account typed in the settings | ✅ switched with a click                | Settings have no lists                |
-| Lyrics word by word, translations                                     | ✅                                                                    | ✅                                      |                                       |
-| Lyrics without any timing                                             | Partly: shown, but staying on the last line                           | ✅ readable from the top                | Lyrics                                |
-| Interface and wording                                                 | MyGo Music's own                                                      | Laid out as Apple Music's, in its words | It hands over data, and draws nothing |
+| Feature                                                               | MyGo Music + this plugin                                              | Ringo                                      | Why the plugin lacks it               |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------- |
+| Signing in on the web, with a token, or as a remote wrapper's account | ✅                                                                    | ✅                                         |                                       |
+| The built-in local wrapper (native, no VM)                            | ✅ macOS Apple silicon; Win/Linux underway                            | ✅ macOS Apple silicon; Win/Linux underway |                                       |
+| Several accounts                                                      | Partly: one at a time, a remote wrapper account typed in the settings | ✅ switched with a click                   | Settings have no lists                |
+| Lyrics word by word, translations                                     | ✅                                                                    | ✅                                         |                                       |
+| Lyrics without any timing                                             | Partly: shown, but staying on the last line                           | ✅ readable from the top                   | Lyrics                                |
+| Interface and wording                                                 | MyGo Music's own                                                      | Laid out as Apple Music's, in its words    | It hands over data, and draws nothing |
 
 <a id="limits"></a>
 
@@ -234,7 +252,9 @@ release, which MyGo offers you as an update.
 
 ## License
 
-[AGPL-3.0](LICENSE). Lossless builds on [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader),
+[AGPL-3.0](LICENSE). Playback and lossless share [amcore-go](https://github.com/AMDL-Web/amcore-go) and
+[native-lite](https://github.com/AMDL-Web/native-lite), and build on
+[apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader),
 [wrapper](https://github.com/WorldObservationLog/wrapper) and [Temari](https://github.com/WorldObservationLog/Temari).
 For personal listening with an Apple Music subscription; not affiliated with Apple. It uses the music.apple.com web
 player's API and may stop working when that changes.

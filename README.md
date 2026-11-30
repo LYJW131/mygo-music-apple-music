@@ -50,15 +50,15 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 需要一个 `wrapper`，登录可用订阅账户。插件自带的 `amhelper` 拿到密钥模板后，在本机边下载边解密，并直接出声。
 
-### 内置本地 wrapper（macOS，Apple 芯片）
+### 内置本地 wrapper（原生运行，无需虚拟机）
 
-插件附带 `amdl-vz`，用 macOS 的虚拟化框架在本机起一个轻量虚拟机运行 wrapper-manager，不用另外部署。
+插件内置 `wrapper-manager` 与 [native-lite](https://github.com/AMDL-Web/native-lite)，在本机直接以原生进程运行解密与登录服务，不再需要虚拟机或 Docker，也不用额外部署（目前 macOS Apple 芯片已完整支持，Windows / Linux x86_64 原生支持推进中）。
 
 1. **登录来源**选择 **Wrapper（无损）**，并清空 **Wrapper 地址**。
 2. 点登录，在打开的窗口里登录 Apple 账户，需要时输入双重认证验证码。
 3. 在**音质**里选要播的档位。
 
-虚拟机只在要用时启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
+本地 wrapper 只在要用时启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
 
 ### 远程 wrapper
 
@@ -85,7 +85,25 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 [Ringo](https://github.com/LYJW131/ringo) 是同一作者的另一个项目：一个独立的 Apple Music 客户端，从 MyGo Music 分支出来，把这个插件的 Apple Music 代码用 Go 重写后直接编了进去。
 
-两者向 Apple 请求的内容相同，解密、出声和 wrapper 管理也共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 的同一套代码。差别只有一个：插件只能通过 MyGo Music 的插件接口交出数据，Ringo 可以改应用本身。
+现在两边的底层播放已经基本统一：向 Apple 请求的内容相同，音频解密、直出播放、音量平衡、收听历史和本地/远程 wrapper 管理都共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 与 [native-lite](https://github.com/AMDL-Web/native-lite) 的同一套实现。核心差别集中在上层界面：插件只能通过 MyGo Music 的插件接口交出数据，Ringo 可以直接改应用本身。
+
+### 界面差异对比（左：MyGo Music + 插件，右：Ringo）
+
+**主页与侧边栏**（Apple Music 3:4 竖版推荐卡片、置顶项目、播放栏音质标识）
+
+![主页与侧边栏对比：左 MyGo Music + 插件，右 Ringo](docs/compare/home.jpg)
+
+**专辑页**（封面取色背景、编辑介绍、音质标识、资料库状态与下方推荐）
+
+![专辑页对比：左 MyGo Music + 插件，右 Ringo](docs/compare/album.jpg)
+
+**艺人页**（全宽页头大图、艺人简介与 Apple Music 版式的热门歌曲）
+
+![艺人页对比：左 MyGo Music + 插件，右 Ringo](docs/compare/artist.jpg)
+
+**资料库**（排序、只看喜爱、页内查找与侧边栏置顶）
+
+![资料库对比：左 MyGo Music + 插件，右 Ringo](docs/compare/library.jpg)
 
 下面每行是一项功能。✅ 是有，❌ 是没有，「部分」后面写差在哪。最后一列是插件缺它的原因，名字对应后面[插件方案的限制](#limits)里的各条。
 
@@ -135,14 +153,14 @@ Media User Token 可代替网页登录；选择 **Wrapper（无损）** 且填�
 
 **账户、歌词、界面**
 
-| 功能                                      | MyGo Music + 本插件                                      | Ringo                         | 插件缺它的原因     |
-| ----------------------------------------- | -------------------------------------------------------- | ----------------------------- | ------------------ |
-| 网页登录、填令牌、用远程 wrapper 里的账户 | ✅                                                       | ✅                            |                    |
-| 内置本地 wrapper（macOS，Apple 芯片）     | ✅                                                       | ✅                            |                    |
-| 多个账户                                  | 部分：一次一个，远程 wrapper 换账户要在设置里填 Apple ID | ✅ 点选切换                   | 设置没有列表       |
-| 逐字歌词、翻译                            | ✅                                                       | ✅                            |                    |
-| 没有时间轴的歌词                          | 部分：能显示，但停在最后一行                             | ✅ 从头阅读                   | 歌词               |
-| 界面和文案                                | MyGo Music 自己的                                        | 按 Apple Music 重排，用它的词 | 只交数据，不画界面 |
+| 功能                                      | MyGo Music + 本插件                                      | Ringo                                       | 插件缺它的原因     |
+| ----------------------------------------- | -------------------------------------------------------- | ------------------------------------------- | ------------------ |
+| 网页登录、填令牌、用远程 wrapper 里的账户 | ✅                                                       | ✅                                          |                    |
+| 内置本地 wrapper（原生运行，无需虚拟机）  | ✅ macOS Apple 芯片已支持，Win/Linux 推进中              | ✅ macOS Apple 芯片已支持，Win/Linux 推进中 |                    |
+| 多个账户                                  | 部分：一次一个，远程 wrapper 换账户要在设置里填 Apple ID | ✅ 点选切换                                 | 设置没有列表       |
+| 逐字歌词、翻译                            | ✅                                                       | ✅                                          |                    |
+| 没有时间轴的歌词                          | 部分：能显示，但停在最后一行                             | ✅ 从头阅读                                 | 歌词               |
+| 界面和文案                                | MyGo Music 自己的                                        | 按 Apple Music 重排，用它的词               | 只交数据，不画界面 |
 
 <a id="limits"></a>
 
@@ -170,10 +188,10 @@ MyGo Music 发新版本后，会有一个自动化流程检查这个版本是否
 
 ## 隐私
 
-- media-user-token 以**明文形式**保存在个插件数据目录里，只发给 Apple，退出登录只删本机。在设置里填写的令牌也以明文保存在插件设置里。用 wrapper 里的账户登录时，令牌由 `amhelper` 从 wrapper 取来，同样保存在插件数据目录里。
+- media-user-token 以**明文形式**保存在插件数据目录里，只发给 Apple，退出登录只删本机。在设置里填写的令牌也以明文保存在插件设置里。用 wrapper 里的账户登录时，令牌由 `amhelper` 从 wrapper 取来，同样保存在插件数据目录里。
 - 开启「使用收听历史记录」时（默认开启），`amhelper` 按暂停、拖动和播完的实际位置，把播放行为和插件推测的来源专辑或歌单发给 Apple（`universal-activity-service.itunes.apple.com`），和 Apple Music 网页版上报的一样。
 - Wrapper 密钥保存在插件设置里，只发给设置的 wrapper 地址。`amhelper` 只监听本机，要带随机路径才能访问；它在插件数据目录里缓存解密密钥、歌曲信息和播放过的歌（最多 2 GB，最久没播的先删），以及最近播放的 20 首你上传的歌曲。
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)，无损部分实现基于 [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader)、[wrapper](https://github.com/WorldObservationLog/wrapper) 和 [Temari](https://github.com/WorldObservationLog/Temari)。仅供有 Apple Music 订阅的个人收听，与 Apple 无关；使用 music.apple.com 网页播放器接口，Apple 改接口时可能失效。
+[AGPL-3.0](LICENSE)，播放与无损底层共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 与 [native-lite](https://github.com/AMDL-Web/native-lite)，无损部分实现基于 [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader)、[wrapper](https://github.com/WorldObservationLog/wrapper) 和 [Temari](https://github.com/WorldObservationLog/Temari)。仅供有 Apple Music 订阅的个人收听，与 Apple 无关；使用 music.apple.com 网页播放器接口，Apple 改接口时可能失效。

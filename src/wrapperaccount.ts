@@ -153,12 +153,24 @@ export async function askWrapper(): Promise<FromWrapper> {
 
 /** Interactive sign-in into the built-in wrapper through its native window. */
 export async function signInLocalWrapper(): Promise<FromWrapper> {
-  try {
-    return await askWrapper();
-  } catch (e) {
-    if (codeOf(e) === "unsupported") throw e;
+  if (helperMissing()) {
+    throw fail(
+      "unsupported",
+      t("Signing in with the wrapper needs amhelper, which the plugin for this platform lacks"),
+    );
   }
-  const res = await rpc<LoginWaitResult>("wrapperSignIn", { language: host.language() }, 310_000);
+  let res: LoginWaitResult;
+  try {
+    res = await rpc<LoginWaitResult>("wrapperSignIn", { language: host.language() }, 310_000);
+  } catch (e) {
+    if (helperMissing()) {
+      throw fail(
+        "unsupported",
+        t("Signing in with the wrapper needs amhelper, which the plugin for this platform lacks"),
+      );
+    }
+    throw e;
+  }
   if (!res?.signedIn || !res.token) throw new Error(t("Apple Music didn't sign you in"));
   return {
     of: wrapperAndAccount(),

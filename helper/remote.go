@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -493,12 +494,17 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	if strings.TrimSpace(p.PluginDir) != "" {
 		artifactRoots = append(artifactRoots, p.PluginDir)
 	}
+	var signInCmd []string
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		signInCmd = []string{exe, "--signin-window"}
+	}
 	if err := s.wrapper.Configure(wrapperhost.Config{
-		DataDir:       p.DataDir,
-		ArtifactRoots: artifactRoots,
-		Mode:          p.WrapperMode,
-		RemoteURL:     p.WrapperURL,
-		RemoteKey:     p.WrapperKey,
+		DataDir:             p.DataDir,
+		ArtifactRoots:       artifactRoots,
+		SignInWindowCommand: signInCmd,
+		Mode:                p.WrapperMode,
+		RemoteURL:           p.WrapperURL,
+		RemoteKey:           p.WrapperKey,
 	}); err != nil {
 		return nil, &rpcError{Code: "setup", Message: err.Error()}
 	}

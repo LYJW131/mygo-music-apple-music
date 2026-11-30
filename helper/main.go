@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/AMDL-Web/amcore-go/amhelper"
@@ -31,6 +32,11 @@ func main() {
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("amhelper ")
 
+	if isSignInWindowMode(os.Args[1:]) {
+		loginURL, lang, appearance := parseSignInWindowArgs(os.Args[1:])
+		os.Exit(runSignInWindow(loginURL, lang, appearance))
+	}
+
 	remote := flag.Bool("remote", false, "run JSONL stdio remote playback engine")
 	flag.Parse()
 
@@ -38,6 +44,42 @@ func main() {
 		os.Exit(runRemoteCLI())
 	}
 	os.Exit(runLegacyHTTP())
+}
+
+func isSignInWindowMode(args []string) bool {
+	for _, arg := range args {
+		if arg == "--signin-window" || arg == "-signin-window" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseSignInWindowArgs(args []string) (loginURL, lang, appearance string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--signin-window" || arg == "-signin-window":
+			continue
+		case arg == "--lang" || arg == "-lang":
+			if i+1 < len(args) {
+				i++
+				lang = args[i]
+			}
+		case strings.HasPrefix(arg, "--lang="):
+			lang = strings.TrimPrefix(arg, "--lang=")
+		case arg == "--appearance" || arg == "-appearance":
+			if i+1 < len(args) {
+				i++
+				appearance = args[i]
+			}
+		case strings.HasPrefix(arg, "--appearance="):
+			appearance = strings.TrimPrefix(arg, "--appearance=")
+		case !strings.HasPrefix(arg, "-") && loginURL == "":
+			loginURL = arg
+		}
+	}
+	return loginURL, lang, appearance
 }
 
 func runRemoteCLI() int {

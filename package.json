@@ -8,6 +8,7 @@
     "package": "node scripts/package.ts",
     "helper": "node scripts/helper.ts --here",
     "bundle:vz": "node scripts/bundle-vz.ts",
+    "bundle:native": "node scripts/bundle-native.ts",
     "test:helper": "cd helper && go vet ./... && go test ./...",
     "typecheck": "tsc -p tsconfig.json",
     "format": "prettier --write .",

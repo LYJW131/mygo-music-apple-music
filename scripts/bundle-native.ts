@@ -1,9 +1,14 @@
-// Lays out the complete darwin-arm64 plugin in dist/plugin using the native
-// wrapper backend (wrapper-manager + native-lite-server + pinned Android arm64
-// runtime) instead of the Virtualization.framework Linux VM.
+// Lays out the native plugin in dist/plugin using the native wrapper backend
+// (wrapper-manager + native-lite-server + pinned Android runtime):
+//   - darwin-arm64 (default on macOS arm64)
+//   - windows-amd64 (--platform windows-amd64, or default on Windows x64)
+//
+// On Windows, Apple's proprietary Android x86_64 .so files are fetched at
+// build/release time from AMDL-Web/wrapper (or copied from WRAPPER_ROOTFS_DIR)
+// and slimmed to the required set; they are never committed to this repo.
 
 import { execFileSync } from "node:child_process";
-import { access, chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,9 +38,26 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-export async function bundleNative(): Promise<void> {
+function resolveTargetPlatform(): "darwin-arm64" | "windows-amd64" {
+  const flagIdx = process.argv.indexOf("--platform");
+  const raw =
+    (flagIdx >= 0 && process.argv[flagIdx + 1]) ||
+    process.env.TARGET_PLATFORM ||
+    (process.platform === "win32" && process.arch === "x64"
+      ? "windows-amd64"
+      : process.platform === "darwin" && process.arch === "arm64"
+        ? "darwin-arm64"
+        : "");
+  if (raw === "darwin-arm64" || raw === "darwin/arm64") return "darwin-arm64";
+  if (raw === "windows-amd64" || raw === "windows/amd64") return "windows-amd64";
+  throw new Error(
+    `unsupported native bundle target ${raw || `${process.platform}-${process.arch}`}; use --platform darwin-arm64 or --platform windows-amd64`,
+  );
+}
+
+async function bundleDarwinArm64(): Promise<void> {
   if (process.platform !== "darwin" || process.arch !== "arm64") {
-    throw new Error("bundle:native currently packages the darwin-arm64 plugin on macOS arm64");
+    throw new Error("darwin-arm64 bundle must be built on macOS arm64");
   }
   if (!(await exists(join(nativeBuildDir, "core-loader")))) {
     throw new Error(`missing native-lite core-loader at ${join(nativeBuildDir, "core-loader")}`);
@@ -89,6 +111,136 @@ export async function bundleNative(): Promise<void> {
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
+}
+
+async function resolveWindowsRuntimeSrc(): Promise<string> {
+  for (const cand of [
+    process.env.NATIVE_DIST_DIR,
+    process.env.NATIVE_RUNTIME_DIR,
+    join(nativeLiteDir, "windows/dist/windows-amd64"),
+    join(nativeLiteDir, "windows/runtime/windows-amd64"),
+  ]) {
+    if (cand && (await exists(join(cand, "native-lite-server.exe")))) {
+      return resolve(cand);
+    }
+  }
+  throw new Error("missing Windows native-lite-server.exe; set NATIVE_DIST_DIR or NATIVE_RUNTIME_DIR");
+}
+
+function findPythonCommand(): string {
+  for (const cand of [process.env.PYTHON, "python3", "python"]) {
+    if (!cand) continue;
+    try {
+      execFileSync(cand, ["--version"], { stdio: "ignore" });
+      return cand;
+    } catch {
+      // try next
+    }
+  }
+  throw new Error("python3/python is required to fetch and slim Android x86_64 .so libraries");
+}
+
+async function bundleWindowsAmd64(): Promise<void> {
+  const rtSrc = await resolveWindowsRuntimeSrc();
+  for (const rel of ["native-lite-server.exe", "libdrm_client.dll", "libhybris-core.dll", "hybris-linker/q.so"]) {
+    if (!(await exists(join(rtSrc, rel)))) {
+      throw new Error(`missing Windows runtime artifact: ${join(rtSrc, rel)}`);
+    }
+  }
+
+  const ucrtBin = process.env.UCRT_BIN || "/ucrt64/bin";
+  const stage = await mkdtemp(join(tmpdir(), "mygo-win-native-bundle-"));
+  try {
+    const managerOut = join(stage, "wrapper-manager.exe");
+    run("go", ["build", "-trimpath", "-ldflags=-s -w", "-o", managerOut, "."], managerDir, {
+      CGO_ENABLED: "0",
+      GOOS: "windows",
+      GOARCH: "amd64",
+    });
+
+    await buildPlugin();
+
+    await rm(join(out, "vz-runtime"), { recursive: true, force: true });
+    await rm(join(out, "bin"), { recursive: true, force: true });
+    await rm(join(out, "native-runtime"), { recursive: true, force: true });
+    await mkdir(join(out, "bin"), { recursive: true });
+    await mkdir(join(out, "native-runtime/hybris-linker"), { recursive: true });
+    await mkdir(join(out, "native-runtime/notices"), { recursive: true });
+    await mkdir(join(out, "native-runtime/rootfs/system/lib64"), { recursive: true });
+
+    await cp(await buildHelper("windows", "amd64"), join(out, "bin/amhelper.exe"));
+    await cp(managerOut, join(out, "bin/wrapper-manager.exe"));
+
+    await cp(join(rtSrc, "native-lite-server.exe"), join(out, "native-runtime/native-lite-server.exe"));
+    await cp(join(rtSrc, "libdrm_client.dll"), join(out, "native-runtime/libdrm_client.dll"));
+    await cp(join(rtSrc, "libhybris-core.dll"), join(out, "native-runtime/libhybris-core.dll"));
+    await cp(join(rtSrc, "hybris-linker/q.so"), join(out, "native-runtime/hybris-linker/q.so"));
+
+    for (const dll of ["libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll"]) {
+      const fromRT = join(rtSrc, dll);
+      const fromUCRT = join(ucrtBin, dll);
+      const src = (await exists(fromRT)) ? fromRT : (await exists(fromUCRT)) ? fromUCRT : "";
+      if (!src) throw new Error(`missing MinGW runtime DLL: ${dll}`);
+      await cp(src, join(out, "native-runtime", dll));
+    }
+
+    const noticesSrc = join(rtSrc, "notices");
+    if (await exists(noticesSrc)) {
+      await cp(noticesSrc, join(out, "native-runtime/notices"), { recursive: true });
+    } else {
+      const thirdParty = join(nativeLiteDir, "windows/third_party");
+      for (const rel of ["LICENSE.Adam", "THIRD_PARTY.md", "dobby/LICENSE", "dobby/VERSION.native-lite"]) {
+        const p = join(thirdParty, rel);
+        if (await exists(p)) await cp(p, join(out, "native-runtime/notices", rel.replace(/\//g, ".")));
+      }
+      const hybrisDir = join(thirdParty, "libhybris-win");
+      if (await exists(hybrisDir)) {
+        for (const ent of await readdir(hybrisDir)) {
+          if (ent.startsWith("LICENSE.")) {
+            await cp(join(hybrisDir, ent), join(out, "native-runtime/notices", ent));
+          }
+        }
+      }
+    }
+
+    const py = findPythonCommand();
+    const fetchArgs = [
+      join(nativeLiteDir, "windows/scripts/fetch-wrapper-lib64.py"),
+      join(out, "native-runtime/rootfs/system/lib64"),
+    ];
+    const localRootfs =
+      process.env.WRAPPER_ROOTFS_DIR ||
+      ((await exists(join(root, "../wrapper/rootfs/system/lib64")))
+        ? join(root, "../wrapper/rootfs/system/lib64")
+        : "");
+    if (localRootfs) fetchArgs.push("--from-dir", localRootfs);
+    run(py, fetchArgs);
+
+    for (const rel of [
+      "bin/amhelper.exe",
+      "bin/wrapper-manager.exe",
+      "native-runtime/native-lite-server.exe",
+      "native-runtime/libdrm_client.dll",
+      "native-runtime/libhybris-core.dll",
+      "native-runtime/hybris-linker/q.so",
+      "native-runtime/rootfs/system/lib64/libandroidappmusic.so",
+      "native-runtime/rootfs/system/lib64/libdl.so",
+    ]) {
+      if (!(await exists(join(out, rel)))) throw new Error(`missing from ${out}: ${rel}`);
+    }
+    console.log(`laid out the windows-amd64 native plugin in ${out}`);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function bundleNative(): Promise<void> {
+  const target = resolveTargetPlatform();
+  if (target === "darwin-arm64") {
+    await bundleDarwinArm64();
+    return;
+  }
+  await bundleWindowsAmd64();
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

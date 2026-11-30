@@ -51,8 +51,19 @@ for (const [os, arch] of targets) {
   const program = await readFile(await buildHelper(os, arch));
   // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
   const attrs = (0o100755 << 16) >>> 0;
+  const extra: Zippable = {};
+  if (os === "windows" && arch === "amd64" && process.env.NATIVE_WINDOWS_BUNDLE_DIR) {
+    const bundleDir = process.env.NATIVE_WINDOWS_BUNDLE_DIR;
+    for (const p of (await walk(bundleDir)).sort()) {
+      const rel = relative(bundleDir, p).split("\\").join("/");
+      if (rel === "bin/wrapper-manager.exe" || rel.startsWith("native-runtime/")) {
+        extra[rel] = [await readFile(p), { mtime }];
+      }
+    }
+  }
   await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
     ...plugin,
+    ...extra,
     [`bin/${programName(os)}`]: [program, { mtime, os: 3, attrs }],
   });
 }

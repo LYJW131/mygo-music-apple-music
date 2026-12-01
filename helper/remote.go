@@ -29,6 +29,11 @@ const (
 	wvSessionTTL          = 5 * time.Minute
 )
 
+// playPrepareTimeout bounds stream resolution (including waiting on a native
+// runtime upgrade) below the TypeScript client's 30s default RPC timeout so a
+// timed-out play request can never activate playback after the app gave up.
+var playPrepareTimeout = 25 * time.Second
+
 // rpcError carries one of the standard plugin error codes.
 type rpcError struct {
 	Code    string `json:"code"` // "signIn" | "setup" | "unavailable" | "unsupported" | "internal"
@@ -525,7 +530,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	s.engine.Configure(sc, msr)
 
 	artifactRoots := []string{}
-	if strings.TrimSpace(p.PluginDir) != "" {
+	if strings.TrimSpace(p.PluginDir) != "" && !hasRejectedBundledNativeRuntime(p.PluginDir) {
 		artifactRoots = append(artifactRoots, p.PluginDir)
 	}
 	var signInCmd []string
@@ -648,6 +653,9 @@ func (s *remoteServer) ensureNativeRuntimeForLocal(ctx context.Context) error {
 	case <-flight.done:
 		return flight.err
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &rpcError{Code: "unavailable", Message: "updating built-in lossless runtime in background; try again shortly"}
+		}
 		return ctx.Err()
 	}
 }
@@ -726,13 +734,20 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 
+	resolveCtx, cancelResolve := context.WithTimeout(s.ctx, playPrepareTimeout)
+	defer cancelResolve()
+
 	h := s.engine.ClaimAhead(s.ctx, key)
 	if h == nil {
 		var err error
-		h, err = s.prepareHandle(s.ctx, p, quality, false)
+		h, err = s.prepareHandle(s.ctx, resolveCtx, p, quality, false)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if resolveCtx.Err() != nil {
+		h.Close()
+		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
 	if !s.engine.IsGenerationCurrent(p.Generation) {
 		h.Close()
@@ -778,7 +793,7 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 	done := s.engine.Prefetch(s.ctx, key, func(ctx context.Context) (*trackHandle, error) {
-		return s.prepareHandle(ctx, p, quality, true)
+		return s.prepareHandle(ctx, ctx, p, quality, true)
 	})
 	go func() {
 		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
@@ -875,12 +890,12 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
-func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, quality string, ahead bool) (*trackHandle, error) {
+func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p streamParams, quality string, ahead bool) (*trackHandle, error) {
 	if strings.EqualFold(p.Kind, "direct") {
 		if p.URL == "" {
 			return nil, &rpcError{Code: "unavailable", Message: "url is required"}
 		}
-		return s.engine.OpenTrack(ctx, player.TrackRequest{
+		return s.engine.OpenTrack(streamCtx, player.TrackRequest{
 			Key:              p.cacheKey(quality),
 			TrackID:          p.TrackID,
 			CacheID:          p.TrackID,
@@ -894,7 +909,7 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	// A cache probe has no URL. A song already decrypted and kept plays without
 	// resolving it again: no webPlayback, license request, wrapper round-trip,
 	// or local VM boot.
-	probe, probeErr := s.engine.OpenTrack(ctx, player.TrackRequest{
+	probe, probeErr := s.engine.OpenTrack(streamCtx, player.TrackRequest{
 		Key:              p.cacheKey(quality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,
@@ -911,13 +926,20 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	if err != nil {
 		return nil, err
 	}
-	st, err := r.Resolve(ctx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
+	st, err := r.Resolve(resolveCtx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
 	if err != nil {
+		var re *rpcError
+		if errors.As(err, &re) {
+			return nil, re
+		}
 		var pe *playback.Error
 		if errors.As(err, &pe) {
 			return nil, &rpcError{Code: pe.Code, Message: pe.Error()}
 		}
 		return nil, err
+	}
+	if resolveCtx.Err() != nil {
+		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
 	info := player.LoudnessInfo(st.Loudness)
 	if info == nil {
@@ -930,7 +952,7 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	info.SampleRate = st.SampleRate
 	info.BitDepth = st.BitDepth
 	info.Size = st.Size
-	return s.engine.OpenTrack(ctx, player.TrackRequest{
+	return s.engine.OpenTrack(streamCtx, player.TrackRequest{
 		Key:              p.cacheKey(quality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,

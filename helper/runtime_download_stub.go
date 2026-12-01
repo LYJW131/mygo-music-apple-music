@@ -20,6 +20,10 @@ func hasLocalWrapperAccounts(dataDir string) bool {
 	return false
 }
 
+func hasRejectedBundledNativeRuntime(pluginDir string) bool {
+	return false
+}
+
 func upgradeCachedNativeRuntime(ctx context.Context, dataDir string) error {
 	return nil
 }

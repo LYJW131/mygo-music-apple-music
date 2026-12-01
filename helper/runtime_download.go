@@ -4,6 +4,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,9 @@ const (
 	nativeProtocolVersionFile = ".protocol-version"
 	// nativeProtocolVersion is the CLI protocol version required by wrapperhost v0.2+.
 	nativeProtocolVersion = "2"
+	// pinnedNativeLiteTag is the verified upstream AMDL-Web/native-lite protocol v2
+	// release used for local builds before a v0.4.4+ plugin release exists.
+	pinnedNativeLiteTag = "runtime-fcae52cfc1dd"
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags
@@ -55,14 +60,20 @@ func nativeRuntimeInstalled(dataDir, pluginDir string) bool {
 	return false
 }
 
+func nativeRuntimeServerName() string {
+	if runtime.GOOS == "windows" {
+		return "native-lite-server.exe"
+	}
+	return "native-lite-server"
+}
+
 func hasNativeRuntimeFiles(rtDir string) bool {
-	serverName := "native-lite-server"
+	serverName := nativeRuntimeServerName()
 	sentinel := "runtime/wrapper-main"
 	switch runtime.GOOS {
 	case "linux":
 		sentinel = "libdrm_client.so"
 	case "windows":
-		serverName = "native-lite-server.exe"
 		sentinel = "libdrm_client.dll"
 	}
 	srvPath := filepath.Join(rtDir, serverName)
@@ -77,6 +88,30 @@ func hasNativeRuntimeFiles(rtDir string) bool {
 		return false
 	}
 	return true
+}
+
+func verifyNativeRuntimeProtocolV2(rtDir string) error {
+	if !hasNativeRuntimeFiles(rtDir) {
+		return errors.New("downloaded runtime archive is incomplete")
+	}
+	raw, err := os.ReadFile(filepath.Join(rtDir, nativeRuntimeServerName()))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", nativeRuntimeServerName(), err)
+	}
+	for _, flag := range [][]byte{[]byte("--runtime-dir"), []byte("--base-dir"), []byte("--authenticate")} {
+		if !bytes.Contains(raw, flag) {
+			return fmt.Errorf("native runtime does not support protocol v%s (missing %s)", nativeProtocolVersion, string(flag))
+		}
+	}
+	if verRaw, err := os.ReadFile(filepath.Join(rtDir, "VERSION.txt")); err == nil {
+		for _, line := range strings.Split(string(verRaw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && strings.EqualFold(fields[0], "commit:") && strings.EqualFold(fields[1], "ea6afb5") {
+				return fmt.Errorf("native runtime is legacy protocol v1 build (%s)", fields[1])
+			}
+		}
+	}
+	return nil
 }
 
 func readNativeProtocolVersion(rtDir string) (string, bool) {
@@ -100,16 +135,31 @@ func isValidNativeRuntimeDir(rtDir string) bool {
 
 // isValidBundledNativeRuntimeDir validates a native-runtime directory bundled
 // alongside the plugin (offline bundle or local dev layout). A missing marker is
-// accepted for dev/offline layouts shipped with this plugin build, while an
-// explicit older marker is rejected.
+// accepted when the binary passes protocol v2 checks, while an explicit older
+// marker or incompatible binary is rejected.
 func isValidBundledNativeRuntimeDir(rtDir string) bool {
-	if !hasNativeRuntimeFiles(rtDir) {
+	if verifyNativeRuntimeProtocolV2(rtDir) != nil {
 		return false
 	}
 	if ver, ok := readNativeProtocolVersion(rtDir); ok {
 		return ver == nativeProtocolVersion
 	}
 	return true
+}
+
+// hasRejectedBundledNativeRuntime reports whether pluginDir contains a
+// native-runtime directory that fails bundled v2 validation, so remoteServer
+// can omit pluginDir from wrapperhost ArtifactRoots and keep it from shadowing
+// a downloaded v2 cache under dataDir.
+func hasRejectedBundledNativeRuntime(pluginDir string) bool {
+	if strings.TrimSpace(pluginDir) == "" {
+		return false
+	}
+	rtDir := filepath.Join(pluginDir, "native-runtime")
+	if _, err := os.Stat(rtDir); err != nil {
+		return false
+	}
+	return !isValidBundledNativeRuntimeDir(rtDir)
 }
 
 // invalidateStaleNativeRuntimeCache removes an outdated cached native-runtime
@@ -157,15 +207,40 @@ func upgradeCachedNativeRuntime(ctx context.Context, dataDir string) error {
 	return downloadAndInstallNativeRuntime(ctx, dataDir, nil)
 }
 
+// isLegacyProtocolV1ReleaseTag reports whether tag is empty or refers to a
+// plugin release <= v0.4.3 that published protocol v1 native-runtime archives.
+func isLegacyProtocolV1ReleaseTag(tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return true
+	}
+	core := strings.TrimPrefix(tag, "v")
+	if idx := strings.IndexByte(core, '-'); idx >= 0 {
+		core = core[:idx]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return false
+	}
+	return major == 0 && (minor < 4 || (minor == 4 && patch <= 3))
+}
+
 func runtimeArchiveURLs() (zipURL, shaURL string) {
 	if override := strings.TrimSpace(os.Getenv("AMHELPER_RUNTIME_URL")); override != "" {
 		return override, override + ".sha256"
 	}
-	tag := strings.TrimSpace(runtimeReleaseTag)
-	if tag == "" {
-		tag = "v0.4.2"
-	}
 	name := fmt.Sprintf("native-runtime-%s-%s.zip", runtime.GOOS, runtime.GOARCH)
+	tag := strings.TrimSpace(runtimeReleaseTag)
+	if isLegacyProtocolV1ReleaseTag(tag) {
+		base := fmt.Sprintf("https://github.com/AMDL-Web/native-lite/releases/download/%s/%s", pinnedNativeLiteTag, name)
+		return base, base + ".sha256"
+	}
 	base := fmt.Sprintf("https://github.com/LYJW131/mygo-music-apple-music/releases/download/%s/%s", tag, name)
 	return base, base + ".sha256"
 }
@@ -362,6 +437,9 @@ func extractNativeRuntimeZip(zipPath, dataDir string) error {
 		}
 	}
 
+	if err := verifyNativeRuntimeProtocolV2(stageDir); err != nil {
+		return err
+	}
 	markerPath := filepath.Join(stageDir, nativeProtocolVersionFile)
 	if err := os.WriteFile(markerPath, []byte(nativeProtocolVersion+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write protocol version marker: %w", err)

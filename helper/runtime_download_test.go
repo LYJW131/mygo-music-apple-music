@@ -16,6 +16,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+)
+
+const (
+	fakeV2ServerScript = "#!/bin/sh\n# --runtime-dir --base-dir --authenticate\necho ok-v2\n"
+	fakeV1ServerScript = "#!/bin/sh\n# --runtime-dir --base-dir --login\necho old-v1\n"
 )
 
 func platformRuntimeNames() (serverName, sentinel string) {
@@ -31,7 +37,7 @@ func platformRuntimeNames() (serverName, sentinel string) {
 	return serverName, sentinel
 }
 
-func seedFakeRuntimeDir(t *testing.T, rtDir string, protocolMarker *string) {
+func seedFakeRuntimeDir(t *testing.T, rtDir string, v2Binary bool, protocolMarker *string) {
 	t.Helper()
 	serverName, sentinel := platformRuntimeNames()
 	srvPath := filepath.Join(rtDir, serverName)
@@ -42,7 +48,11 @@ func seedFakeRuntimeDir(t *testing.T, rtDir string, protocolMarker *string) {
 	if err := os.MkdirAll(filepath.Dir(sentinelPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(srvPath, []byte("#!/bin/sh\necho old-v1\n"), 0o755); err != nil {
+	script := fakeV1ServerScript
+	if v2Binary {
+		script = fakeV2ServerScript
+	}
+	if err := os.WriteFile(srvPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(sentinelPath, []byte("sentinel"), 0o644); err != nil {
@@ -55,7 +65,7 @@ func seedFakeRuntimeDir(t *testing.T, rtDir string, protocolMarker *string) {
 	}
 }
 
-func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
+func buildFakeRuntimeZipWithContent(t *testing.T, serverContent, versionTxt string) ([]byte, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -68,7 +78,7 @@ func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = w.Write([]byte("#!/bin/sh\necho ok-v2\n"))
+	_, _ = w.Write([]byte(serverContent))
 
 	w2, err := zw.Create("native-runtime/" + sentinel)
 	if err != nil {
@@ -76,12 +86,25 @@ func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
 	}
 	_, _ = w2.Write([]byte("sentinel"))
 
+	if versionTxt != "" {
+		w3, err := zw.Create("native-runtime/VERSION.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w3.Write([]byte(versionTxt))
+	}
+
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.Bytes()
 	sum := sha256.Sum256(raw)
 	return raw, hex.EncodeToString(sum[:])
+}
+
+func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
+	t.Helper()
+	return buildFakeRuntimeZipWithContent(t, fakeV2ServerScript, "commit:  fcae52c\n")
 }
 
 func TestDownloadAndInstallNativeRuntime(t *testing.T) {
@@ -168,7 +191,7 @@ func TestStaleV1CacheTriggersRedownloadAndPreservesAccounts(t *testing.T) {
 	rtDir := filepath.Join(dataDir, "native-runtime")
 
 	// Simulate an existing v0.4.3 (protocol v1) cached runtime with no marker.
-	seedFakeRuntimeDir(t, rtDir, nil)
+	seedFakeRuntimeDir(t, rtDir, false, nil)
 	legacyFile := filepath.Join(rtDir, "v1-only-file")
 	if err := os.WriteFile(legacyFile, []byte("legacy"), 0o644); err != nil {
 		t.Fatal(err)
@@ -232,8 +255,8 @@ func TestBundledPluginDirValidationPolicy(t *testing.T) {
 	pluginDir := t.TempDir()
 	rtDir := filepath.Join(pluginDir, "native-runtime")
 
-	// Offline/dev bundle shipped with this plugin build without a marker is accepted.
-	seedFakeRuntimeDir(t, rtDir, nil)
+	// Offline/dev v2 bundle shipped with this plugin build without a marker is accepted.
+	seedFakeRuntimeDir(t, rtDir, true, nil)
 	if !nativeRuntimeInstalled("", pluginDir) {
 		t.Fatal("expected bundled pluginDir native-runtime without marker to be accepted")
 	}
@@ -255,6 +278,73 @@ func TestBundledPluginDirValidationPolicy(t *testing.T) {
 	if !nativeRuntimeInstalled("", pluginDir) {
 		t.Fatal("expected bundled pluginDir native-runtime with marker 2 to be accepted")
 	}
+
+	// A bundled pluginDir with a v1 binary (missing --authenticate) is rejected even without a marker.
+	pluginDirV1 := t.TempDir()
+	seedFakeRuntimeDir(t, filepath.Join(pluginDirV1, "native-runtime"), false, nil)
+	if nativeRuntimeInstalled("", pluginDirV1) {
+		t.Fatal("expected bundled pluginDir with v1 binary to be rejected")
+	}
+	if !hasRejectedBundledNativeRuntime(pluginDirV1) {
+		t.Fatal("expected hasRejectedBundledNativeRuntime=true for v1 pluginDir")
+	}
+}
+
+func TestDownloadRejectsLegacyV1Archives(t *testing.T) {
+	cases := []struct {
+		name    string
+		server  string
+		version string
+	}{
+		{name: "missing authenticate flag", server: fakeV1ServerScript, version: ""},
+		{name: "legacy commit ea6afb5", server: fakeV2ServerScript, version: "native-lite macOS arm64\ncommit:  ea6afb5\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			zipBytes, shaHex := buildFakeRuntimeZipWithContent(t, tc.server, tc.version)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, ".sha256") {
+					_, _ = w.Write([]byte(shaHex + "  native-runtime.zip\n"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/zip")
+				_, _ = w.Write(zipBytes)
+			}))
+			defer srv.Close()
+
+			t.Setenv("AMHELPER_RUNTIME_URL", srv.URL+"/native-runtime.zip")
+			dataDir := t.TempDir()
+			err := downloadAndInstallNativeRuntime(context.Background(), dataDir, nil)
+			if err == nil {
+				t.Fatalf("expected v1 archive (%s) to be rejected", tc.name)
+			}
+			if nativeRuntimeInstalled(dataDir, "") {
+				t.Fatalf("v1 archive (%s) must not be marked installed", tc.name)
+			}
+		})
+	}
+}
+
+func TestRuntimeArchiveURLsFallbackForLegacyTags(t *testing.T) {
+	t.Setenv("AMHELPER_RUNTIME_URL", "")
+	orig := runtimeReleaseTag
+	t.Cleanup(func() { runtimeReleaseTag = orig })
+
+	for _, tag := range []string{"", "v0.4.1", "v0.4.2", "v0.4.3", "v0.4.3-rc.1"} {
+		runtimeReleaseTag = tag
+		zipURL, _ := runtimeArchiveURLs()
+		wantPrefix := "https://github.com/AMDL-Web/native-lite/releases/download/" + pinnedNativeLiteTag + "/"
+		if !strings.HasPrefix(zipURL, wantPrefix) {
+			t.Fatalf("tag %q: got %q, want prefix %q", tag, zipURL, wantPrefix)
+		}
+	}
+
+	runtimeReleaseTag = "v0.4.4"
+	zipURL, _ := runtimeArchiveURLs()
+	wantPrefix := "https://github.com/LYJW131/mygo-music-apple-music/releases/download/v0.4.4/"
+	if !strings.HasPrefix(zipURL, wantPrefix) {
+		t.Fatalf("tag v0.4.4: got %q, want prefix %q", zipURL, wantPrefix)
+	}
 }
 
 func TestRemoteConfigureInvalidatesStaleV1CacheAndAutoUpgrades(t *testing.T) {
@@ -275,7 +365,7 @@ func TestRemoteConfigureInvalidatesStaleV1CacheAndAutoUpgrades(t *testing.T) {
 
 	dataDir := t.TempDir()
 	rtDir := filepath.Join(dataDir, "native-runtime")
-	seedFakeRuntimeDir(t, rtDir, nil)
+	seedFakeRuntimeDir(t, rtDir, false, nil)
 
 	acctDir := filepath.Join(dataDir, "wrapper-accounts", "instances", "22222222-2222-2222-2222-222222222222")
 	if err := os.MkdirAll(acctDir, 0o700); err != nil {
@@ -286,18 +376,28 @@ func TestRemoteConfigureInvalidatesStaleV1CacheAndAutoUpgrades(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Also supply a rejected v1 pluginDir to verify it does not shadow the downloaded v2 cache.
+	pluginDir := t.TempDir()
+	v1 := "1\n"
+	seedFakeRuntimeDir(t, filepath.Join(pluginDir, "native-runtime"), true, &v1)
+
 	h := newRPCTestHarness(t)
 	cfgRes := h.call("configure", map[string]any{
 		"dataDir":     dataDir,
+		"pluginDir":   pluginDir,
 		"wrapperMode": "local",
 	})
 	if !cfgRes.OK {
 		t.Fatalf("configure failed: %+v", cfgRes.Error)
 	}
 
-	// configure must have removed the stale v1 cache synchronously without network I/O.
+	// configure must have removed the stale v1 cache synchronously without network I/O,
+	// and must not have selected the rejected pluginDir bundle.
 	if _, err := os.Stat(rtDir); !os.IsNotExist(err) {
 		t.Fatalf("expected stale v1 cache to be removed during configure, stat err=%v", err)
+	}
+	if h.srv.wrapper.LocalSupported() {
+		t.Fatal("expected rejected pluginDir not to satisfy wrapperhost before v2 download")
 	}
 	if downloads.Load() != 0 {
 		t.Fatalf("configure should not download synchronously, got %d downloads", downloads.Load())
@@ -310,8 +410,11 @@ func TestRemoteConfigureInvalidatesStaleV1CacheAndAutoUpgrades(t *testing.T) {
 	if downloads.Load() != 1 {
 		t.Fatalf("download count = %d, want 1", downloads.Load())
 	}
-	if !nativeRuntimeInstalled(dataDir, "") {
+	if !nativeRuntimeInstalled(dataDir, pluginDir) {
 		t.Fatal("expected v2 runtime installed after auto-upgrade")
+	}
+	if !h.srv.wrapper.LocalSupported() {
+		t.Fatal("expected wrapperhost to detect downloaded v2 runtime under dataDir")
 	}
 
 	// Subsequent calls are no-ops once v2 is installed.
@@ -329,5 +432,76 @@ func TestRemoteConfigureInvalidatesStaleV1CacheAndAutoUpgrades(t *testing.T) {
 	}
 	if strings.TrimSpace(string(gotAcct)) != "upgraded@example.com" {
 		t.Fatalf("unexpected account marker: %q", string(gotAcct))
+	}
+}
+
+func TestSlowRuntimeUpgradeRespectsDeadlineWithoutLatePlayback(t *testing.T) {
+	zipBytes, shaHex := buildFakeRuntimeZip(t)
+	releaseDownload := make(chan struct{})
+	downloadStarted := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			_, _ = w.Write([]byte(shaHex + "  native-runtime.zip\n"))
+			return
+		}
+		select {
+		case downloadStarted <- struct{}{}:
+		default:
+		}
+		<-releaseDownload
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AMHELPER_RUNTIME_URL", srv.URL+"/native-runtime.zip")
+
+	origTimeout := playPrepareTimeout
+	playPrepareTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { playPrepareTimeout = origTimeout })
+
+	dataDir := t.TempDir()
+	seedFakeRuntimeDir(t, filepath.Join(dataDir, "native-runtime"), false, nil)
+	acctDir := filepath.Join(dataDir, "wrapper-accounts", "instances", "33333333-3333-3333-3333-333333333333")
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newRPCTestHarness(t)
+	if cfg := h.call("configure", map[string]any{"dataDir": dataDir, "wrapperMode": "local"}); !cfg.OK {
+		t.Fatalf("configure failed: %+v", cfg.Error)
+	}
+
+	// Simulate a play preparation waiting on the slow runtime upgrade with a bounded deadline.
+	waitCtx, cancel := context.WithTimeout(context.Background(), playPrepareTimeout)
+	defer cancel()
+	err := h.srv.ensureNativeRuntimeForLocal(waitCtx)
+	if err == nil {
+		t.Fatal("expected bounded wait to fail when runtime upgrade outlives play deadline")
+	}
+	if !strings.Contains(err.Error(), "updating built-in lossless runtime") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	select {
+	case <-downloadStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background runtime upgrade did not start")
+	}
+
+	// Release the slow download and verify it completes cleanly in the background
+	// without activating any playback.
+	close(releaseDownload)
+	deadline := time.Now().Add(3 * time.Second)
+	for !nativeRuntimeInstalled(dataDir, "") {
+		if time.Now().After(deadline) {
+			t.Fatal("background runtime upgrade did not finish installing v2")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	st := mustMap(t, h.call("state", nil).Result)
+	if st["playing"] != false || st["trackId"] != nil && st["trackId"] != "" {
+		t.Fatalf("expected no late playback activation after timeout, got state %+v", st)
 	}
 }

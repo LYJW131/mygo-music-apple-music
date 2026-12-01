@@ -76,7 +76,7 @@ jobs:
           echo "Using $NATIVE_LITE_REPO release $TAG"
           manifest=$(mktemp)
           trap 'rm -f "$manifest"' EXIT
-          gh release download "$TAG" -R "$NATIVE_LITE_REPO" -p "manifest.json" -O "$manifest"
+          gh release download "$TAG" -R "$NATIVE_LITE_REPO" -p "manifest.json" --clobber -O "$manifest"
           proto=$(jq -r '.protocol_version // empty' "$manifest")
           if [ "$proto" != "2" ]; then
             echo "::error::$NATIVE_LITE_REPO $TAG has protocol_version=${proto:-missing}, expected 2"

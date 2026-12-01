@@ -79,8 +79,47 @@ jobs:
           path: .deps/win-bundle
           retention-days: 1
 
+  build-native-macos:
+    needs: ci
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AMDL-Web/native-lite
+          ref: ${{ vars.NATIVE_LITE_REF || 'main' }}
+          path: .deps/native-lite
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+      - run: npm ci
+      - name: Build and bundle macOS arm64 native plugin
+        env:
+          NATIVE_LITE_DIR: .deps/native-lite
+          NATIVE_RUNTIME_SRC: download
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.so')"
+          node scripts/bundle-native.ts --platform darwin-arm64
+          mkdir -p .deps/darwin-bundle
+          cp -R dist/plugin/native-runtime .deps/darwin-bundle/native-runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-native-bundle
+          path: .deps/darwin-bundle
+          retention-days: 1
+
   release:
-    needs: [ci, build-native-windows]
+    needs: [ci, build-native-windows, build-native-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -116,8 +155,12 @@ jobs:
         with:
           name: windows-native-bundle
           path: .deps/win-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-native-bundle
+          path: .deps/darwin-bundle
       - run: npm ci
-      - run: NATIVE_WINDOWS_BUNDLE_DIR=.deps/win-bundle npm run check
+      - run: NATIVE_DARWIN_BUNDLE_DIR=.deps/darwin-bundle NATIVE_WINDOWS_BUNDLE_DIR=.deps/win-bundle npm run check
       - run: git diff --exit-code
       - name: Bundle Linux x86_64 native wrapper runtime
         env:

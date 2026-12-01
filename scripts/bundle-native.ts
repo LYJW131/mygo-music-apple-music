@@ -56,16 +56,29 @@ async function bundleDarwinArm64(): Promise<void> {
   if (process.platform !== "darwin" || process.arch !== "arm64") {
     throw new Error("bundle:native for darwin-arm64 requires macOS arm64");
   }
-  const nativeBuildDir = resolve(process.env.NATIVE_BUILD_DIR || join(nativeLiteDir, "macos/inkcitrus/build"));
-  const nativeRuntimeSrc = resolve(
-    process.env.NATIVE_RUNTIME_SRC || join(nativeLiteDir, "macos/inkcitrus/native/macos/android-arm64"),
-  );
-  if (!(await exists(join(nativeBuildDir, "core-loader")))) {
-    throw new Error(`missing native-lite core-loader at ${join(nativeBuildDir, "core-loader")}`);
-  }
-
   const stage = await mkdtemp(join(tmpdir(), "mygo-native-bundle-"));
   try {
+    let nativeBuildDir = resolve(process.env.NATIVE_BUILD_DIR || join(nativeLiteDir, "macos/inkcitrus/build"));
+    if (!(await exists(join(nativeBuildDir, "core-loader")))) {
+      const buildScript = join(nativeLiteDir, "macos/scripts/build-macos-arm64.sh");
+      if (await exists(buildScript)) {
+        nativeBuildDir = join(stage, "native-build");
+        run(buildScript, [nativeBuildDir]);
+      } else {
+        throw new Error(`missing native-lite core-loader at ${join(nativeBuildDir, "core-loader")}`);
+      }
+    }
+    const runtimeSrcRaw = process.env.NATIVE_RUNTIME_SRC || "";
+    const defaultRuntimeDir = join(nativeLiteDir, "macos/inkcitrus/native/macos/android-arm64");
+    const nativeRuntimeSrc =
+      runtimeSrcRaw === "download"
+        ? "download"
+        : runtimeSrcRaw
+          ? resolve(runtimeSrcRaw)
+          : (await exists(defaultRuntimeDir))
+            ? defaultRuntimeDir
+            : "download";
+
     const pkgOut = join(stage, "pkg");
     run(join(nativeLiteDir, "macos/scripts/package-macos-arm64.sh"), [nativeBuildDir, nativeRuntimeSrc, pkgOut]);
     const pkgDir = join(pkgOut, "native-lite-macos-arm64");

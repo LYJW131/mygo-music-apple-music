@@ -1,9 +1,10 @@
 // Packs dist/plugin into the zips a release carries, each with its SHA-256,
 // in dist/release: mygo-music-apple-music-v<version>-<os>-<arch>.zip with
 // amhelper for that platform in bin/, and mygo-music-apple-music-v<version>.zip
-// without, for the others, which play AAC only. When NATIVE_LINUX_BUNDLE_DIR
-// or NATIVE_WINDOWS_BUNDLE_DIR is set, the matching platform zip also carries
-// native-runtime/ (built and fetched at release time, never stored in git).
+// without, for the others, which play AAC only. When NATIVE_DARWIN_BUNDLE_DIR,
+// NATIVE_LINUX_BUNDLE_DIR or NATIVE_WINDOWS_BUNDLE_DIR is set, the matching
+// platform zip also carries native-runtime/ (built and fetched at release time,
+// never stored in git).
 
 import { zipSync, type Zippable } from "fflate";
 import { createHash } from "node:crypto";
@@ -47,6 +48,7 @@ async function readNativeBundle(dir: string, preserveUnixMode: boolean): Promise
   return files;
 }
 
+const nativeDarwinFiles = await readNativeBundle(process.env.NATIVE_DARWIN_BUNDLE_DIR || "", true);
 const nativeLinuxFiles = await readNativeBundle(process.env.NATIVE_LINUX_BUNDLE_DIR || "", true);
 const nativeWindowsFiles = await readNativeBundle(process.env.NATIVE_WINDOWS_BUNDLE_DIR || "", false);
 
@@ -86,11 +88,13 @@ for (const [os, arch] of targets) {
   // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
   const attrs = (0o100755 << 16) >>> 0;
   const extra =
-    os === "linux" && arch === "amd64"
-      ? nativeLinuxFiles
-      : os === "windows" && arch === "amd64"
-        ? nativeWindowsFiles
-        : {};
+    os === "darwin" && arch === "arm64"
+      ? nativeDarwinFiles
+      : os === "linux" && arch === "amd64"
+        ? nativeLinuxFiles
+        : os === "windows" && arch === "amd64"
+          ? nativeWindowsFiles
+          : {};
   await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
     ...plugin,
     ...extra,

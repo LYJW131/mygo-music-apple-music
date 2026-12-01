@@ -17,8 +17,60 @@ export function art(artwork: Artwork | undefined): string | undefined {
 
 const COVERS_KEPT = 500;
 const COVER_FETCHES = 8;
-const queue: { name: string; url: string }[] = [];
+const queue: { name: string; url: string; done: (ok: boolean) => void }[] = [];
+const inflight = new Map<string, Promise<boolean>>();
 let fetching = 0;
+
+function blobstoreItem(artwork: Artwork | undefined): { name: string; url: string } | null {
+  const url = artwork?.url;
+  if (!url || !/^https:\/\/[^/]+\.blobstore\.apple\.com\//.test(url)) return null;
+  const name = coverName(url);
+  return name ? { name, url } : null;
+}
+
+function scheduleCover(name: string, url: string): Promise<boolean> {
+  const existing = inflight.get(name);
+  if (existing) return existing;
+  const p = new Promise<boolean>((resolve) => {
+    queue.push({ name, url, done: resolve });
+    for (let i = 0; i < COVER_FETCHES; i++) void keepCovers();
+  }).finally(() => {
+    inflight.delete(name);
+  });
+  inflight.set(name, p);
+  return p;
+}
+
+/**
+ * Fetches any uncached blobstore covers before returning, bounded by timeoutMs
+ * so the first render of playlists and library pages has covers ready instead
+ * of returning undefined until the next refresh.
+ */
+export async function ensureCovers(artworks: (Artwork | undefined)[], timeoutMs = 8000): Promise<void> {
+  if (helperMissing()) return;
+  const kept = host.storage.get<Record<string, number>>("covers") ?? {};
+  const pending: Promise<boolean>[] = [];
+  const seen = new Set<string>();
+  for (const artwork of artworks) {
+    const item = blobstoreItem(artwork);
+    if (!item || kept[item.name] || seen.has(item.name)) continue;
+    seen.add(item.name);
+    pending.push(scheduleCover(item.name, item.url));
+  }
+  if (!pending.length) return;
+  if (timeoutMs <= 0) {
+    await Promise.allSettled(pending);
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(pending),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
 
 /** A cover of the library, which may be the listener's own. */
 export function keptArt(artwork: Artwork | undefined): string | undefined {
@@ -28,8 +80,7 @@ export function keptArt(artwork: Artwork | undefined): string | undefined {
   if (!name) return undefined;
   const kept = host.storage.get<Record<string, number>>("covers") ?? {};
   if (kept[name]) return fileURL(coverPath(name));
-  if (!queue.some((c) => c.name === name)) queue.push({ name, url });
-  for (let i = 0; i < COVER_FETCHES; i++) void keepCovers();
+  void scheduleCover(name, url);
   return undefined;
 }
 
@@ -65,16 +116,23 @@ async function keepCovers(): Promise<void> {
   fetching++;
   try {
     for (let next = queue.shift(); next; next = queue.shift()) {
-      const { name, url } = next;
-      if (!(await keepOne(name, url))) continue;
-      const kept = host.storage.get<Record<string, number>>("covers") ?? {};
-      kept[name] = Date.now();
-      const names = Object.keys(kept);
-      if (names.length > COVERS_KEPT) {
-        names.sort((a, b) => kept[a] - kept[b]);
-        for (const old of names.slice(0, names.length - COVERS_KEPT)) delete kept[old];
+      const { name, url, done } = next;
+      let ok = false;
+      try {
+        ok = await keepOne(name, url);
+        if (ok) {
+          const kept = host.storage.get<Record<string, number>>("covers") ?? {};
+          kept[name] = Date.now();
+          const names = Object.keys(kept);
+          if (names.length > COVERS_KEPT) {
+            names.sort((a, b) => kept[a] - kept[b]);
+            for (const old of names.slice(0, names.length - COVERS_KEPT)) delete kept[old];
+          }
+          host.storage.set("covers", kept);
+        }
+      } finally {
+        done(ok);
       }
-      host.storage.set("covers", kept);
     }
   } finally {
     fetching--;

@@ -4,6 +4,7 @@
 // of:<songs|albums>:<ID>:<name> (artistOf).
 
 import { allPages, catalog, first, me, storefront } from "./api.ts";
+import { ensureCovers } from "./artwork.ts";
 import { kept } from "./background.ts";
 import { edited, inLibrary, playlistCatalogID, playlistFreshness } from "./library.ts";
 import { artistOfParts, songsOf, toAlbum, toArtist, toPlaylist } from "./models.ts";
@@ -94,7 +95,9 @@ export function libraryPlaylist(id: string, ahead = false): Promise<Playlist> {
         },
       );
       const songs = songsOf(tracks);
-      return { ...toPlaylist(first(body)), trackCount: songs.length, tracks: songs };
+      const item = first(body);
+      await ensureCovers([item.attributes?.artwork], ahead ? 10_000 : 8000);
+      return { ...toPlaylist(item), trackCount: songs.length, tracks: songs };
     },
     ahead,
   );

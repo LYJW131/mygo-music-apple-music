@@ -2,6 +2,7 @@
 // playlists, and what they favorite.
 
 import { allPages, catalog, first, me } from "./api.ts";
+import { ensureCovers } from "./artwork.ts";
 import { forget, forgetAll, kept } from "./background.ts";
 import { songID, songsOf, toAlbum, toPlaylist } from "./models.ts";
 import { prefetch, shown } from "./prefetch.ts";
@@ -150,7 +151,9 @@ export function savedAlbums(
     { maxAge: LIST_KEPT },
     async () => {
       const body = await me("/library/albums", { limit: 100, offset: offset || undefined });
-      return { albums: (body?.data ?? []).map(toAlbum), more: !!body?.next };
+      const items = body?.data ?? [];
+      await ensureCovers(items.map((a) => a.attributes?.artwork));
+      return { albums: items.map(toAlbum), more: !!body?.next };
     },
     ahead,
   );
@@ -191,10 +194,9 @@ export async function savePlaylist({ id, on }: { id: string; on: boolean }): Pro
 /** The sidebar's playlists: Favorite Songs is the app's own Liked page. */
 export async function playlists(): Promise<Playlist[]> {
   const lists = await libraryPlaylists();
-  return lists
-    .filter((p) => p.id !== favoritesID)
-    .map((p) => asEdited(toPlaylist(p)))
-    .filter((p): p is Playlist => !!p);
+  const shown = lists.filter((p) => p.id !== favoritesID);
+  await ensureCovers(shown.map((p) => p.attributes?.artwork));
+  return shown.map((p) => asEdited(toPlaylist(p))).filter((p): p is Playlist => !!p);
 }
 
 export async function createPlaylist({ name }: { name: string }): Promise<Playlist> {

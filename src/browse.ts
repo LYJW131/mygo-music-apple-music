@@ -1,6 +1,7 @@
 // Home, and the plugin's own pages: the charts and what was added lately.
 
 import { allPages, catalog, me, storefront } from "./api.ts";
+import { ensureCovers } from "./artwork.ts";
 import { kept } from "./background.ts";
 import { LIST_KEPT, recentTracks } from "./library.ts";
 import { songsOf, toAlbum, toPlaylist, toStation } from "./models.ts";
@@ -90,6 +91,7 @@ export function recentlyAdded(ahead = false): Promise<Browse> {
     { maxAge: LIST_KEPT },
     async (pause, urgent) => {
       const items = await allPages("/v1/me/library/recently-added", { limit: 25 }, 100, pause, urgent);
+      await ensureCovers(items.map((i) => i.attributes?.artwork));
       return {
         title: t("Recently Added"),
         sections: [

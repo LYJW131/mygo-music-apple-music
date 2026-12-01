@@ -6,7 +6,7 @@
 import { fail, type FailCode, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
-export type SourceMode = "" | "wrapper";
+export type SourceMode = "wrapper" | "web";
 export type WrapperMode = "none" | "local" | "remote";
 
 export interface HelloResult {
@@ -81,47 +81,33 @@ export function matchSampleRateEnabled(): boolean {
 
 export function currentSource(): SourceMode {
   const mode = host.setting("source").trim().toLowerCase();
-  // 0.4.0's short-lived local/remote choices are accepted as the wrapper
-  // choice they became; the address now decides which kind of wrapper.
-  if (mode === "wrapper" || mode === "local" || mode === "remote") return "wrapper";
-  return legacyRemote() ? "wrapper" : "";
+  // Default ("") is wrapper (built-in or remote); explicit "web" chooses web sign-in.
+  if (mode === "web") return "web";
+  return "wrapper";
 }
 
-// Before Sign-in Source existed (0.3.x), a Wrapper Address alone meant
-// "play lossless through this wrapper". Listeners upgrading with one set land
-// in wrapper mode until they pick a source themselves: checked once,
-// remembered in storage, and dropped by setSetting as soon as Sign-in Source
-// is chosen.
-const LEGACY_CHECKED = "sourceChecked";
-const LEGACY_REMOTE = "legacyRemote";
-
-function legacyRemote(): boolean {
-  if (host.storage.get<boolean>(LEGACY_CHECKED) === undefined) {
-    host.storage.set(LEGACY_CHECKED, true);
-    const wrapper = host.setting("wrapper").trim();
-    if (!host.setting("source").trim() && wrapper) {
-      host.storage.set(LEGACY_REMOTE, true);
-      // 0.3.x named the wrapper's account it signed in as "<wrapper>\n<account>";
-      // name it as this version does, so the sign-in carries over.
-      const kept = host.storage.get<{ of?: string }>("wrapperAccount");
-      if (kept?.of !== undefined && !kept.of.startsWith("remote\n")) {
-        host.storage.set("wrapperAccount", { ...kept, of: `remote\n${kept.of}` });
-      }
-    }
-  }
-  return host.storage.get<boolean>(LEGACY_REMOTE) === true;
-}
-
-/** The listener chose a Sign-in Source: the 0.3.x fallback no longer applies. */
-export function forgetLegacySource(): void {
-  host.storage.set(LEGACY_CHECKED, true);
-  host.storage.remove(LEGACY_REMOTE);
+/** Whether this platform ships the built-in native lossless wrapper. */
+export function platformSupportsLocalWrapper(): boolean {
+  const arch = host.arch === "x64" ? "amd64" : host.arch;
+  return (
+    (host.platform === "darwin" && arch === "arm64") ||
+    (host.platform === "linux" && arch === "amd64") ||
+    (host.platform === "windows" && arch === "amd64")
+  );
 }
 
 /** The wrapper mode the settings mean: remote with an address, built-in without one. */
 export function currentWrapperMode(): WrapperMode {
   if (currentSource() !== "wrapper") return "none";
-  return host.setting("wrapper").trim() ? "remote" : "local";
+  if (host.setting("wrapper").trim()) return "remote";
+  // When Sign-in Source is left at default (""), fall back to web sign-in on
+  // platforms without the built-in wrapper (or when amhelper reports it unavailable).
+  if (!host.setting("source").trim()) {
+    if (!platformSupportsLocalWrapper() || missing || (cachedHello && !cachedHello.localWrapperSupported)) {
+      return "none";
+    }
+  }
+  return "local";
 }
 
 const program = () => (host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper");

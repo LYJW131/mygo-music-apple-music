@@ -59,7 +59,11 @@ export function wrapperAccounts(): WrapperAccounts {
   const raw = host.storage.get<unknown>("wrapperAccount");
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   if (isFromWrapper(raw)) {
-    const migrated: WrapperAccounts = { [raw.of]: raw };
+    // 0.3.x named the wrapper's account "<wrapper>\n<account>"; prefix "remote\n"
+    // so an upgrading listener's remote wrapper sign-in carries over.
+    const of = raw.of.startsWith("remote\n") || raw.of.startsWith("local\n") ? raw.of : `remote\n${raw.of}`;
+    const entry: FromWrapper = { ...raw, of };
+    const migrated: WrapperAccounts = { [of]: entry };
     host.storage.set("wrapperAccount", migrated);
     return migrated;
   }

@@ -139,7 +139,7 @@ const configures = () => rpcs.filter((r) => r.method === "configure").map((r) =>
 const calls = (method: string) => rpcs.filter((r) => r.method === method);
 
 test("web sign-in opens Apple's page and ignores the wrapper settings", async () => {
-  reset({ source: "", wrapper: "http://wrapper.example", wrapperKey: "key", wrapperAccount: "a@example.com" });
+  reset({ source: "web", wrapper: "http://wrapper.example", wrapperKey: "key", wrapperAccount: "a@example.com" });
   assert.equal((await signIn())?.name, "tokWeb");
   assert.equal(storage.get("mediaUserToken"), "tokWeb");
   assert.equal(webSignIns, 1);
@@ -148,12 +148,42 @@ test("web sign-in opens Apple's page and ignores the wrapper settings", async ()
 });
 
 test("web sign-in with a media-user-token uses it instead of opening a page", async () => {
-  reset({ source: "", mediaUserToken: "tokManual", wrapper: "http://wrapper.example" });
+  reset({ source: "web", mediaUserToken: "tokManual", wrapper: "http://wrapper.example" });
   assert.equal((await signIn())?.name, "tokManual");
   assert.equal(storage.get("mediaUserToken"), "tokManual");
   assert.equal(webSignIns, 0);
   assert.equal(calls("token").length, 0);
   assert.equal(calls("wrapperSignIn").length, 0);
+});
+
+test("default source without an address opens the built-in wrapper's sign-in and ignores a media-user-token", async () => {
+  reset({ source: "", wrapper: "", wrapperAccount: "a@example.com", mediaUserToken: "tokManual" });
+  assert.equal(currentSource(), "wrapper");
+  assert.equal(currentWrapperMode(), "local");
+  assert.equal((await signIn())?.name, "tokLocal");
+  assert.equal(storage.get("mediaUserToken"), "tokLocal");
+  assert.equal(webSignIns, 0);
+  assert.equal(calls("wrapperSignIn").length, 1);
+  const cfg = configures().at(-1)!;
+  assert.equal(cfg.wrapperMode, "local");
+  assert.equal(cfg.wrapperUrl, "");
+  assert.equal(cfg.wrapperAccount, "");
+});
+
+test("default source without an address falls back to web sign-in on platforms without the built-in wrapper", async () => {
+  const prevArch = host.arch;
+  (host as { arch: string }).arch = "x64";
+  try {
+    reset({ source: "", wrapper: "" });
+    assert.equal(currentSource(), "wrapper");
+    assert.equal(currentWrapperMode(), "none");
+    assert.equal((await signIn())?.name, "tokWeb");
+    assert.equal(storage.get("mediaUserToken"), "tokWeb");
+    assert.equal(webSignIns, 1);
+    assert.equal(calls("wrapperSignIn").length, 0);
+  } finally {
+    (host as { arch: string }).arch = prevArch;
+  }
 });
 
 test("wrapper with an address signs in as the remote wrapper account without a window", async () => {

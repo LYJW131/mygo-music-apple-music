@@ -24,11 +24,11 @@
       "options": [
         {
           "value": "",
-          "label": "Apple Music web sign-in (AAC only)"
+          "label": "Wrapper (lossless)"
         },
         {
-          "value": "wrapper",
-          "label": "Wrapper (lossless)"
+          "value": "web",
+          "label": "Apple Music web sign-in (AAC only)"
         }
       ],
       "help": "Wrapper: fill Wrapper Address for a remote wrapper; leave it empty for the built-in one."

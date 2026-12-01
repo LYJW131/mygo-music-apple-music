@@ -4,7 +4,7 @@
 // sign-in window. A media-user-token replaces sign-in on the web, and is the
 // account with a remote wrapper while the wrapper only decrypts.
 
-import { currentWrapperMode, reconfigure } from "./amhelper.ts";
+import { currentWrapperMode, helperHello, reconfigure } from "./amhelper.ts";
 import { me, storefront } from "./api.ts";
 import { art } from "./artwork.ts";
 import { UA, WEB } from "./constants.ts";
@@ -138,17 +138,28 @@ export function retryWrapper(): void {
 
 export async function signIn(): Promise<Account | null> {
   if (shouldUseLocalWrapper()) {
-    const got = await signInLocalWrapper();
-    rememberWrapperAccount(got);
-    keep(got.token);
-    try {
-      return await account();
-    } catch (e) {
-      if (codeOf(e) !== "signIn") throw e;
-      throw fail(
-        "setup",
-        t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again."),
-      );
+    let localReady = true;
+    if (!host.setting("source").trim()) {
+      try {
+        localReady = (await helperHello()).localWrapperSupported;
+      } catch (e) {
+        if (codeOf(e) === "setup") throw e;
+        localReady = false;
+      }
+    }
+    if (localReady) {
+      const got = await signInLocalWrapper();
+      rememberWrapperAccount(got);
+      keep(got.token);
+      try {
+        return await account();
+      } catch (e) {
+        if (codeOf(e) !== "signIn") throw e;
+        throw fail(
+          "setup",
+          t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again."),
+        );
+      }
     }
   }
   if (currentWrapperMode() === "remote" && !givenToken()) {

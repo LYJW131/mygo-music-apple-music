@@ -75,7 +75,7 @@ test("signed out, the library and playback ask to sign in before asking Apple", 
 });
 
 test("a media-user-token given in the settings signs in, and out once it's emptied", async () => {
-  const settings: Record<string, string> = {};
+  const settings: Record<string, string> = { source: "web" };
   const { api, storage } = await load({ settings, language: "en" });
   settings.mediaUserToken = "Cookie: geo=US; media-user-token=AbC+/12=; itspod=55";
   await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
@@ -106,7 +106,7 @@ test("a media-user-token given in the settings signs in, and out once it's empti
 });
 
 test("a token signed in with another way stays when the setting is emptied", async () => {
-  const settings: Record<string, string> = { mediaUserToken: "Old" };
+  const settings: Record<string, string> = { source: "web", mediaUserToken: "Old" };
   const storage = new Map<string, unknown>([
     ["givenToken", "Old"],
     ["mediaUserToken", "FromTheWindow"],
@@ -126,25 +126,25 @@ test("upgrading from 0.3.x with a Wrapper Address keeps the remote wrapper and i
   ]);
   const { api } = await load({ settings, storage, withoutHelper: true });
   await api.setSetting({ key: "wrapperAccount", value: "" });
-  assert.equal(storage.get("legacyRemote"), true);
   const remembered = storage.get("wrapperAccount") as Record<string, { of: string }>;
   assert.equal(remembered["remote\nhttp://127.0.0.1:9\n"]?.of, "remote\nhttp://127.0.0.1:9\n");
   assert.equal(storage.get("mediaUserToken"), "FromWrapper");
 
-  // Choosing a Sign-in Source ends the fallback: web sign-in drops the wrapper's account.
-  settings.source = "";
-  await api.setSetting({ key: "source", value: "" });
-  assert.equal(storage.has("legacyRemote"), false);
+  // Switching Sign-in Source to web sign-in drops the wrapper's account.
+  settings.source = "web";
+  await api.setSetting({ key: "source", value: "web" });
   assert.equal(storage.get("mediaUserToken"), undefined);
 });
 
-test("a new listener without a Wrapper Address starts on web sign-in", async () => {
+test("a new listener without amhelper falls back to web sign-in when signing in", async () => {
   const settings: Record<string, string> = {};
   const storage = new Map<string, unknown>();
-  const { api } = await load({ settings, storage, withoutHelper: true });
-  await api.setSetting({ key: "wrapperAccount", value: "" });
-  assert.equal(storage.get("sourceChecked"), true);
-  assert.equal(storage.has("legacyRemote"), false);
+  const { api } = await load({ settings, storage, withoutHelper: true, language: "en" });
+  await assert.rejects(
+    () => api.signIn(),
+    (e: { code?: string; message?: string }) =>
+      e.code === "unsupported" && /can't show Apple's sign-in page/.test(e.message ?? ""),
+  );
 });
 
 test("speaks the listener's language", async () => {
@@ -212,6 +212,6 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   const sourceSetting = manifestSettings.find((s) => s.key === "source")!;
   assert.deepEqual(
     sourceSetting.options!.map((o) => o.value),
-    ["", "wrapper"],
+    ["", "web"],
   );
 });

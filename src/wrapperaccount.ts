@@ -165,7 +165,7 @@ export async function signInLocalWrapper(): Promise<FromWrapper> {
   }
   let res: LoginWaitResult;
   try {
-    res = await rpc<LoginWaitResult>("wrapperSignIn", { language: host.language() }, 310_000);
+    res = await rpc<LoginWaitResult>("wrapperSignIn", { language: host.language() }, 600_000);
   } catch (e) {
     if (helperMissing()) {
       throw fail(

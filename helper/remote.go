@@ -264,7 +264,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"version":               remoteProtocolVersion,
 			"platform":              runtime.GOOS,
 			"arch":                  runtime.GOARCH,
-			"localWrapperSupported": s.wrapper.LocalSupported(),
+			"localWrapperSupported": s.wrapper.LocalSupported() || nativeRuntimeDownloadSupported(),
 			"httpPort":              s.wrapper.LoopbackPort(),
 			"httpSecret":            s.wrapper.LoopbackSecret(),
 		}, nil
@@ -509,6 +509,12 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	var signInCmd []string
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
 		signInCmd = []string{exe, "--signin-window"}
+		if strings.TrimSpace(p.DataDir) != "" {
+			signInCmd = append(signInCmd, "--data-dir", p.DataDir)
+		}
+		if strings.TrimSpace(p.PluginDir) != "" {
+			signInCmd = append(signInCmd, "--plugin-dir", p.PluginDir)
+		}
 	}
 	if err := s.wrapper.Configure(wrapperhost.Config{
 		DataDir:             p.DataDir,

@@ -33,8 +33,8 @@ func main() {
 	log.SetPrefix("amhelper ")
 
 	if isSignInWindowMode(os.Args[1:]) {
-		loginURL, lang, appearance := parseSignInWindowArgs(os.Args[1:])
-		os.Exit(runSignInWindow(loginURL, lang, appearance))
+		loginURL, lang, appearance, dataDir, pluginDir := parseSignInWindowArgs(os.Args[1:])
+		os.Exit(runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir))
 	}
 
 	remote := flag.Bool("remote", false, "run JSONL stdio remote playback engine")
@@ -55,7 +55,7 @@ func isSignInWindowMode(args []string) bool {
 	return false
 }
 
-func parseSignInWindowArgs(args []string) (loginURL, lang, appearance string) {
+func parseSignInWindowArgs(args []string) (loginURL, lang, appearance, dataDir, pluginDir string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -75,11 +75,25 @@ func parseSignInWindowArgs(args []string) (loginURL, lang, appearance string) {
 			}
 		case strings.HasPrefix(arg, "--appearance="):
 			appearance = strings.TrimPrefix(arg, "--appearance=")
+		case arg == "--data-dir" || arg == "-data-dir":
+			if i+1 < len(args) {
+				i++
+				dataDir = args[i]
+			}
+		case strings.HasPrefix(arg, "--data-dir="):
+			dataDir = strings.TrimPrefix(arg, "--data-dir=")
+		case arg == "--plugin-dir" || arg == "-plugin-dir":
+			if i+1 < len(args) {
+				i++
+				pluginDir = args[i]
+			}
+		case strings.HasPrefix(arg, "--plugin-dir="):
+			pluginDir = strings.TrimPrefix(arg, "--plugin-dir=")
 		case !strings.HasPrefix(arg, "-") && loginURL == "":
 			loginURL = arg
 		}
 	}
-	return loginURL, lang, appearance
+	return loginURL, lang, appearance, dataDir, pluginDir
 }
 
 func runRemoteCLI() int {

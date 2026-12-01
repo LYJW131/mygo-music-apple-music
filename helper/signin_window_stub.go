@@ -4,7 +4,7 @@ package main
 
 import "log"
 
-func runSignInWindow(loginURL, lang, appearance string) int {
+func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int {
 	log.Print("built-in sign-in window is not supported on this platform")
 	return 1
 }

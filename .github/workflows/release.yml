@@ -166,10 +166,15 @@ jobs:
       # actions/upload-artifact strips Unix executable bits across runners.
       - run: chmod 755 .deps/darwin-bundle/native-runtime/native-lite-server
       - run: npm ci
-      - run: NATIVE_DARWIN_BUNDLE_DIR=.deps/darwin-bundle NATIVE_WINDOWS_BUNDLE_DIR=.deps/win-bundle npm run check
+      - env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          NATIVE_DARWIN_BUNDLE_DIR: .deps/darwin-bundle
+          NATIVE_WINDOWS_BUNDLE_DIR: .deps/win-bundle
+        run: npm run check
       - run: git diff --exit-code
       - name: Bundle Linux x86_64 native wrapper runtime
         env:
+          RELEASE_TAG: ${{ github.ref_name }}
           NATIVE_LITE_REPO: ${{ vars.NATIVE_LITE_REPO || 'AMDL-Web/native-lite' }}
           NATIVE_LITE_REF: ${{ vars.NATIVE_LITE_REF || 'main' }}
           NATIVE_LITE_DIST_LINUX_URL: ${{ vars.NATIVE_LITE_DIST_LINUX_URL }}
@@ -189,7 +194,7 @@ jobs:
             node scripts/bundle-native.ts --platform linux-amd64
             NATIVE_LINUX_BUNDLE_DIR=dist/plugin node scripts/package.ts --only-linux-amd64
           else
-            echo "::notice::native-lite source/dist not published yet; shipping standard linux-amd64 plugin zip"
+            echo "::notice::native-lite source/dist not published yet; skipping native-runtime-linux-amd64.zip"
           fi
           rm -rf _deps
       - name: Check the zip
@@ -199,13 +204,22 @@ jobs:
           sha256sum --check ./*.sha256
           for zip in mygo-music-apple-music-v*-darwin-arm64.zip mygo-music-apple-music-v*-linux-amd64.zip; do
             listing=$(unzip -Z "$zip")
-            for bin in bin/amhelper native-runtime/native-lite-server; do
-              if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* ${bin}$"; then
-                echo "$zip: $bin is missing executable permission (-rwxr-xr-x)" >&2
-                echo "$listing" | grep -E "${bin}$" >&2 || true
-                exit 1
-              fi
-            done
+            if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* bin/amhelper$"; then
+              echo "$zip: bin/amhelper is missing executable permission (-rwxr-xr-x)" >&2
+              exit 1
+            fi
+            if echo "$listing" | grep -q "native-runtime/"; then
+              echo "$zip: should not embed native-runtime/ (shipped as separate archive)" >&2
+              exit 1
+            fi
+          done
+          for zip in native-runtime-darwin-arm64.zip native-runtime-linux-amd64.zip; do
+            listing=$(unzip -Z "$zip")
+            if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* native-runtime/native-lite-server$"; then
+              echo "$zip: native-runtime/native-lite-server is missing executable permission (-rwxr-xr-x)" >&2
+              echo "$listing" | grep -E "native-lite-server$" >&2 || true
+              exit 1
+            fi
           done
       - name: Release
         env:

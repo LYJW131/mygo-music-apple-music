@@ -3,10 +3,18 @@
 // only for this machine, into dist/plugin/bin/, to try it in the app.
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { out, root } from "./build.ts";
+
+const runtimeReleaseTag = (() => {
+  const fromEnv = process.env.RELEASE_TAG?.trim();
+  if (fromEnv) return fromEnv;
+  const { version } = JSON.parse(readFileSync(join(root, "plugin.json"), "utf8")) as { version: string };
+  return `v${version}`;
+})();
 
 /** The platforms the releases carry amhelper for, as Go and MyGo Music name them. */
 export const targets = [
@@ -36,7 +44,8 @@ export async function buildHelper(os: string, arch: string): Promise<string> {
   await mkdir(dir, { recursive: true });
   const path = join(dir, programName(os));
   // -trimpath and no build ID, so that the same source makes the same program.
-  go(["build", "-trimpath", "-ldflags=-s -w -buildid=", "-o", path, "."], { GOOS: os, GOARCH: arch });
+  const ldflags = `-s -w -buildid= -X main.runtimeReleaseTag=${runtimeReleaseTag}`;
+  go(["build", "-trimpath", `-ldflags=${ldflags}`, "-o", path, "."], { GOOS: os, GOARCH: arch });
   return path;
 }
 

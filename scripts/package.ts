@@ -81,23 +81,18 @@ async function pack(name: string, files: Zippable): Promise<void> {
 
 if (!onlyLinuxAmd64) {
   await pack(`mygo-music-apple-music-v${version}.zip`, plugin);
+  if (Object.keys(nativeDarwinFiles).length) await pack("native-runtime-darwin-arm64.zip", nativeDarwinFiles);
+  if (Object.keys(nativeWindowsFiles).length) await pack("native-runtime-windows-amd64.zip", nativeWindowsFiles);
 }
+if (Object.keys(nativeLinuxFiles).length) await pack("native-runtime-linux-amd64.zip", nativeLinuxFiles);
+
 for (const [os, arch] of targets) {
-  if (onlyLinuxAmd64 && !(os === "linux" && arch === "amd64")) continue;
+  if (onlyLinuxAmd64) continue;
   const program = await readFile(await buildHelper(os, arch));
   // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
   const attrs = (0o100755 << 16) >>> 0;
-  const extra =
-    os === "darwin" && arch === "arm64"
-      ? nativeDarwinFiles
-      : os === "linux" && arch === "amd64"
-        ? nativeLinuxFiles
-        : os === "windows" && arch === "amd64"
-          ? nativeWindowsFiles
-          : {};
   await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
     ...plugin,
-    ...extra,
     [`bin/${programName(os)}`]: [program, { mtime, os: 3, attrs }],
   });
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,6 +50,13 @@ type signInStrings struct {
 	missingCredsErr string
 	missingCodeErr  string
 	networkErr      string
+	dlHeading       string
+	dlSubtitle      string
+	dlConnecting    string
+	dlDownloading   string
+	dlVerifying     string
+	dlExtracting    string
+	dlRetryBtn      string
 }
 
 func signInStringsFor(lang string) signInStrings {
@@ -72,6 +80,13 @@ func signInStringsFor(lang string) signInStrings {
 			missingCredsErr: "请输入 Apple ID 和密码。",
 			missingCodeErr:  "请输入 6 位验证码。",
 			networkErr:      "无法连接到本地登录服务，请重试。",
+			dlHeading:       "准备内置无损引擎",
+			dlSubtitle:      "首次使用内置无损引擎需下载运行时组件（约 32 MB），之后可长期复用。",
+			dlConnecting:    "正在连接 GitHub Release…",
+			dlDownloading:   "正在下载运行时组件…",
+			dlVerifying:     "正在校验文件完整性…",
+			dlExtracting:    "正在解压并安装…",
+			dlRetryBtn:      "重试",
 		}
 	}
 	return signInStrings{
@@ -93,6 +108,13 @@ func signInStringsFor(lang string) signInStrings {
 		missingCredsErr: "Enter your Apple ID and password.",
 		missingCodeErr:  "Enter the 6-digit verification code.",
 		networkErr:      "Could not reach the local sign-in service. Try again.",
+		dlHeading:       "Preparing Built-in Lossless Engine",
+		dlSubtitle:      "Downloading the native runtime (~32 MB) once for built-in lossless playback.",
+		dlConnecting:    "Connecting to GitHub Release…",
+		dlDownloading:   "Downloading native runtime…",
+		dlVerifying:     "Verifying checksum…",
+		dlExtracting:    "Extracting runtime…",
+		dlRetryBtn:      "Retry",
 	}
 }
 
@@ -138,24 +160,40 @@ func fetchSignInInfo(ctx context.Context, loginURL string) (signInSessionInfo, e
 }
 
 type signInWindowState struct {
-	mu          sync.Mutex
-	info        signInSessionInfo
-	infoErr     string
-	appleID     string
-	password    string
-	code        string
-	needsCode   bool
-	busy        bool
-	signedIn    bool
-	errText     string
-	codePrompt  string
-	focusedStep int
-	win         *mygo.Window
+	mu           sync.Mutex
+	info         signInSessionInfo
+	infoErr      string
+	appleID      string
+	password     string
+	code         string
+	needsCode    bool
+	busy         bool
+	signedIn     bool
+	errText      string
+	codePrompt   string
+	focusedStep  int
+	runtimeReady bool
+	dlActive     bool
+	dlStage      string
+	dlBytes      int64
+	dlTotal      int64
+	dlBps        float64
+	dlErr        string
+	dlCancel     context.CancelFunc
+	win          *mygo.Window
 }
 
-func runSignInWindow(loginURL, lang, appearance string) int {
+func formatBytesMB(n int64) string {
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int {
 	tr := signInStringsFor(lang)
-	st := &signInWindowState{focusedStep: 0}
+	needsRuntime := strings.TrimSpace(dataDir) != "" && !nativeRuntimeInstalled(dataDir, pluginDir)
+	st := &signInWindowState{
+		focusedStep:  0,
+		runtimeReady: !needsRuntime,
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	info, err := fetchSignInInfo(ctx, loginURL)
@@ -164,6 +202,66 @@ func runSignInWindow(loginURL, lang, appearance string) int {
 		st.infoErr = tr.expiredText
 	} else {
 		st.info = info
+	}
+
+	var startRuntimeDownload func()
+	startRuntimeDownload = func() {
+		st.mu.Lock()
+		if st.runtimeReady || st.dlActive {
+			st.mu.Unlock()
+			return
+		}
+		dlCtx, dlCancel := context.WithCancel(context.Background())
+		st.dlActive = true
+		st.dlStage = "downloading"
+		st.dlBytes = 0
+		st.dlTotal = 0
+		st.dlBps = 0
+		st.dlErr = ""
+		st.dlCancel = dlCancel
+		win := st.win
+		st.mu.Unlock()
+		if win != nil {
+			win.Invalidate()
+		}
+
+		go func() {
+			err := downloadAndInstallNativeRuntime(dlCtx, dataDir, func(p runtimeDownloadProgress) {
+				mygo.RunOnMain(func() {
+					st.mu.Lock()
+					st.dlStage = p.Stage
+					st.dlBytes = p.Downloaded
+					st.dlTotal = p.Total
+					st.dlBps = p.BytesPerSec
+					w := st.win
+					st.mu.Unlock()
+					if w != nil {
+						w.Invalidate()
+					}
+				})
+			})
+			dlCancel()
+			mygo.RunOnMain(func() {
+				st.mu.Lock()
+				st.dlActive = false
+				st.dlCancel = nil
+				if err == nil {
+					st.runtimeReady = true
+					st.dlErr = ""
+				} else if !errors.Is(err, context.Canceled) {
+					st.dlErr = err.Error()
+				}
+				w := st.win
+				st.mu.Unlock()
+				if w != nil {
+					w.Invalidate()
+				}
+			})
+		}()
+	}
+
+	if needsRuntime && st.infoErr == "" {
+		startRuntimeDownload()
 	}
 
 	submitClient := &http.Client{Timeout: 120 * time.Second}
@@ -320,13 +418,27 @@ func runSignInWindow(loginURL, lang, appearance string) int {
 				signedIn := st.signedIn
 				errText := st.errText
 				codePrompt := st.codePrompt
+				runtimeReady := st.runtimeReady
+				dlActive := st.dlActive
+				dlStage := st.dlStage
+				dlBytes := st.dlBytes
+				dlTotal := st.dlTotal
+				dlBps := st.dlBps
+				dlErr := st.dlErr
 				st.mu.Unlock()
+
+				heading := tr.heading
+				subtitle := tr.subtitle
+				if !runtimeReady && infoErr == "" {
+					heading = tr.dlHeading
+					subtitle = tr.dlSubtitle
+				}
 
 				ui.Box(c.Key("root")).Fill().Background(bg).Padding(24, 24, 20, 24).Children(func() {
 					ui.Column(c.Key("layout")).Fill().Gap(16).Children(func() {
 						ui.Column(c.Key("header")).Gap(6).Children(func() {
-							ui.Text(c, tr.heading).FontSize(20).FontWeight(700).TextColor(textCol)
-							ui.Text(c, tr.subtitle).FontSize(12.5).TextColor(muted).LineHeight(1.4)
+							ui.Text(c, heading).FontSize(20).FontWeight(700).TextColor(textCol)
+							ui.Text(c, subtitle).FontSize(12.5).TextColor(muted).LineHeight(1.4)
 						})
 
 						ui.Column(c.Key("card")).AlignSelf(ui.Stretch).Padding(16, 18).Gap(12).
@@ -337,6 +449,78 @@ func runSignInWindow(loginURL, lang, appearance string) int {
 								if ui.Button(c.Key("close-expired"), tr.cancelBtn).Clicked() {
 									mygo.App.Quit()
 								}
+
+							case !runtimeReady:
+								stageLabel := tr.dlConnecting
+								switch dlStage {
+								case "downloading":
+									if dlBytes > 0 {
+										stageLabel = tr.dlDownloading
+									}
+								case "verifying":
+									stageLabel = tr.dlVerifying
+								case "extracting":
+									stageLabel = tr.dlExtracting
+								}
+								ui.Text(c, stageLabel).FontSize(13.5).FontWeight(500).TextColor(textCol)
+
+								var frac float64
+								switch {
+								case dlStage == "verifying" || dlStage == "extracting":
+									frac = 1
+								case dlTotal > 0:
+									frac = float64(dlBytes) / float64(dlTotal)
+									if frac < 0 {
+										frac = 0
+									} else if frac > 1 {
+										frac = 1
+									}
+								}
+								const trackW float32 = 336
+								fillW := trackW * float32(frac)
+								if dlActive && dlTotal <= 0 && dlStage == "downloading" {
+									fillW = trackW * 0.12
+								}
+								ui.Box(c.Key("dl-track")).Width(trackW).Height(8).Radius(4).Background(hairline).Children(func() {
+									if fillW > 0 {
+										ui.Box(c.Key("dl-fill")).Width(fillW).Height(8).Radius(4).Background(accent)
+									}
+								})
+
+								var detail string
+								switch {
+								case dlTotal > 0:
+									pct := int(frac*100 + 0.5)
+									detail = fmt.Sprintf("%s / %s · %d%%", formatBytesMB(dlBytes), formatBytesMB(dlTotal), pct)
+									if dlStage == "downloading" && dlBps > 0 {
+										detail += fmt.Sprintf(" · %.1f MB/s", dlBps/(1024*1024))
+									}
+								case dlBytes > 0:
+									detail = formatBytesMB(dlBytes)
+								}
+								if detail != "" {
+									ui.Text(c, detail).FontSize(12).TextColor(muted)
+								}
+								if dlErr != "" {
+									ui.Text(c, dlErr).FontSize(12).TextColor(accent).LineHeight(1.4)
+								}
+
+								ui.Row(c.Key("dl-actions")).Gap(10).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
+									if dlErr != "" && !dlActive {
+										if ui.PrimaryButton(c.Key("dl-retry"), tr.dlRetryBtn).Grow(1).Clicked() {
+											startRuntimeDownload()
+										}
+									}
+									if ui.Button(c.Key("dl-cancel"), tr.cancelBtn).Clicked() {
+										st.mu.Lock()
+										cancelFn := st.dlCancel
+										st.mu.Unlock()
+										if cancelFn != nil {
+											cancelFn()
+										}
+										mygo.App.Quit()
+									}
+								})
 
 							case signedIn:
 								ui.Text(c, tr.signedInText).FontSize(13.5).FontWeight(500).TextColor(textCol)
@@ -423,6 +607,12 @@ func runSignInWindow(loginURL, lang, appearance string) int {
 		st.win = win
 		st.mu.Unlock()
 		win.OnClose(func(*mygo.CloseEvent) {
+			st.mu.Lock()
+			cancelFn := st.dlCancel
+			st.mu.Unlock()
+			if cancelFn != nil {
+				cancelFn()
+			}
 			mygo.App.Quit()
 		})
 		win.Show()

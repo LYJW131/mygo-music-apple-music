@@ -10,12 +10,14 @@
 // and never committed to this repo.
 
 import { execFileSync } from "node:child_process";
-import { access, chmod, cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildPlugin, out, root } from "./build.ts";
 import { buildHelper } from "./helper.ts";
+
+const NATIVE_PROTOCOL_VERSION = "2";
 
 type NativeTarget = "darwin-arm64" | "linux-amd64" | "windows-amd64";
 
@@ -93,6 +95,7 @@ async function bundleDarwinArm64(): Promise<void> {
 
     await cp(await buildHelper("darwin", "arm64"), join(out, "bin/amhelper"));
     await cp(pkgDir, join(out, "native-runtime"), { recursive: true });
+    await writeFile(join(out, "native-runtime/.protocol-version"), `${NATIVE_PROTOCOL_VERSION}\n`);
 
     await chmod(join(out, "bin/amhelper"), 0o755);
     await chmod(join(out, "native-runtime/native-lite-server"), 0o755);
@@ -143,6 +146,7 @@ async function bundleLinuxAmd64(): Promise<void> {
 
     await cp(await buildHelper("linux", "amd64"), join(out, "bin/amhelper"));
     await cp(pkgDir, join(out, "native-runtime"), { recursive: true });
+    await writeFile(join(out, "native-runtime/.protocol-version"), `${NATIVE_PROTOCOL_VERSION}\n`);
 
     await chmod(join(out, "bin/amhelper"), 0o755);
     await chmod(join(out, "native-runtime/native-lite-server"), 0o755);
@@ -253,6 +257,7 @@ async function bundleWindowsAmd64(): Promise<void> {
     ((await exists(join(root, "../wrapper/rootfs/system/lib64"))) ? join(root, "../wrapper/rootfs/system/lib64") : "");
   if (localRootfs) fetchArgs.push("--from-dir", localRootfs);
   run(py, fetchArgs);
+  await writeFile(join(out, "native-runtime/.protocol-version"), `${NATIVE_PROTOCOL_VERSION}\n`);
 
   for (const rel of [
     "bin/amhelper.exe",

@@ -64,7 +64,7 @@ jobs:
           # Always pin an explicit, real-machine-verified runtime-* tag here rather
           # than pulling latest dynamically so an upstream regression cannot silently
           # break plugin releases.
-          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-ea6afb51cae5' }}
+          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-fcae52cfc1dd' }}
         run: |
           set -euo pipefail
           test -z "$(git ls-files '*.so')"
@@ -74,10 +74,31 @@ jobs:
             exit 1
           fi
           echo "Using $NATIVE_LITE_REPO release $TAG"
+          manifest=$(mktemp)
+          trap 'rm -f "$manifest"' EXIT
+          gh release download "$TAG" -R "$NATIVE_LITE_REPO" -p "manifest.json" -O "$manifest"
+          proto=$(jq -r '.protocol_version // empty' "$manifest")
+          if [ "$proto" != "2" ]; then
+            echo "::error::$NATIVE_LITE_REPO $TAG has protocol_version=${proto:-missing}, expected 2"
+            exit 1
+          fi
           for target in darwin-arm64 linux-amd64 windows-amd64; do
             asset="native-runtime-${target}.zip"
             gh release download "$TAG" -R "$NATIVE_LITE_REPO" -D dist/release -p "$asset" -p "${asset}.sha256"
           done
+          if [ "$NATIVE_LITE_REPO" = "AMDL-Web/native-lite" ] && [ "$TAG" = "runtime-fcae52cfc1dd" ]; then
+            (
+              cd dist/release
+              printf '%s\n' \
+                '3e6083bf25e570780bc39b86053763b2a09f40cbfd25382c40355fa6ec50dc05  native-runtime-darwin-arm64.zip' \
+                '9ca19f534fa0bef0fd2a6edecb3a3d94647d628b950d0e44d1f7b0448865a93c  native-runtime-linux-amd64.zip' \
+                '47d26aaed62973c6c6b5fa76b0cd510822405c385744fe88a3e7a7d6ce3449c7  native-runtime-windows-amd64.zip' |
+                sha256sum --check
+              test "$(stat -c %s native-runtime-darwin-arm64.zip)" = "32876622"
+              test "$(stat -c %s native-runtime-linux-amd64.zip)" = "30388850"
+              test "$(stat -c %s native-runtime-windows-amd64.zip)" = "32174544"
+            )
+          fi
       - name: Check the zip
         working-directory: dist/release
         run: |

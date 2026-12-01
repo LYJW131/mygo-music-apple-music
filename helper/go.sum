@@ -6,8 +6,8 @@ github.com/AMDL-Web/amcore-go/playback v0.1.0 h1:SQaq/6GDt48F3m8FjG6nazYS6BsHZkw
 github.com/AMDL-Web/amcore-go/playback v0.1.0/go.mod h1:fhcNOOv9MPKJPXvrVRp1Fy11vD+q3EeiypmnniRH4vc=
 github.com/AMDL-Web/amcore-go/player v0.1.0 h1:38WrtyZnWGqinCpx01gh5cWFd/DUqcWIj+JZcnMki9I=
 github.com/AMDL-Web/amcore-go/player v0.1.0/go.mod h1:Lsa03fhong3SceVE5qTgOi6arup0EZ17fZvqCnDTobk=
-github.com/AMDL-Web/amcore-go/wrapperhost v0.1.0 h1:P0zHMKIM+7n8oTKAkB1wwQ0WZkdSXf7zbQb/N9xvuIk=
-github.com/AMDL-Web/amcore-go/wrapperhost v0.1.0/go.mod h1:GsPekjK79qb7eVxFy0yv99gDEBo+TKmCZurA2QuIG4A=
+github.com/AMDL-Web/amcore-go/wrapperhost v0.2.0 h1:dl11e404EVrVU6Y25h7emwyif4njqrBrTyY4vnXbk4Q=
+github.com/AMDL-Web/amcore-go/wrapperhost v0.2.0/go.mod h1:GsPekjK79qb7eVxFy0yv99gDEBo+TKmCZurA2QuIG4A=
 github.com/Eyevinn/mp4ff v0.62.0 h1:Vx4U0xUfSdcwEgw1wBbTZ53+yZhlJpT7eIAkLUDaxmM=
 github.com/Eyevinn/mp4ff v0.62.0/go.mod h1:97zsDIJUiDTYqKpqq/b1K9foamxXmvsgE4GdPrPK3ks=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=

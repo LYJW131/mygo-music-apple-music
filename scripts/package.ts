@@ -38,7 +38,7 @@ async function readNativeBundle(dir: string, preserveUnixMode: boolean): Promise
     const rel = relative(resolved, p).split("\\").join("/");
     if (preserveUnixMode) {
       const mode = (await stat(p)).mode;
-      const isExec = (mode & 0o111) !== 0;
+      const isExec = (mode & 0o111) !== 0 || rel === "native-runtime/native-lite-server";
       const attrs = ((isExec ? 0o100755 : 0o100644) << 16) >>> 0;
       files[rel] = [await readFile(p), { mtime, os: 3, attrs }];
     } else {

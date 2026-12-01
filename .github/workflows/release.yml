@@ -138,7 +138,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="v$(jq -r .version plugin.json)"
-          if [[ "$TAG" != "$version" ]]; then
+          if [[ "$TAG" != "$version" && "$TAG" != "$version"-* ]]; then
             echo "The tag is $TAG but plugin.json says $version" >&2
             exit 1
           fi
@@ -163,6 +163,8 @@ jobs:
         with:
           name: darwin-native-bundle
           path: .deps/darwin-bundle
+      # actions/upload-artifact strips Unix executable bits across runners.
+      - run: chmod 755 .deps/darwin-bundle/native-runtime/native-lite-server
       - run: npm ci
       - run: NATIVE_DARWIN_BUNDLE_DIR=.deps/darwin-bundle NATIVE_WINDOWS_BUNDLE_DIR=.deps/win-bundle npm run check
       - run: git diff --exit-code
@@ -192,7 +194,19 @@ jobs:
           rm -rf _deps
       - name: Check the zip
         working-directory: dist/release
-        run: sha256sum --check ./*.sha256
+        run: |
+          set -euo pipefail
+          sha256sum --check ./*.sha256
+          for zip in mygo-music-apple-music-v*-darwin-arm64.zip mygo-music-apple-music-v*-linux-amd64.zip; do
+            listing=$(unzip -Z "$zip")
+            for bin in bin/amhelper native-runtime/native-lite-server; do
+              if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* ${bin}$"; then
+                echo "$zip: $bin is missing executable permission (-rwxr-xr-x)" >&2
+                echo "$listing" | grep -E "${bin}$" >&2 || true
+                exit 1
+              fi
+            done
+          done
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -219,4 +233,8 @@ jobs:
             } > changed.md
             mv changed.md notes.md
           fi
-          gh release create "$TAG" dist/release/*.zip dist/release/*.sha256 --verify-tag --notes-file notes.md --title "$TAG"
+          prerelease_flag=""
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+          gh release create "$TAG" dist/release/*.zip dist/release/*.sha256 --verify-tag --notes-file notes.md --title "$TAG" $prerelease_flag

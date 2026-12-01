@@ -10,11 +10,28 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const maxCoverBytes = 16 << 20
 
 var safeCoverName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+type coverSource struct {
+	url     string
+	cookies string
+}
+
+type coverFlight struct {
+	done chan struct{}
+	err  error
+}
+
+type coverRegisterItem struct {
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Cookies string `json:"cookies,omitempty"`
+}
 
 func (s *remoteServer) coversDirectory() string {
 	s.cfgMu.Lock()
@@ -24,6 +41,30 @@ func (s *remoteServer) coversDirectory() string {
 		dir = filepath.Join(os.TempDir(), "amhelper-covers")
 	}
 	return dir
+}
+
+func (s *remoteServer) registerCovers(items []coverRegisterItem) string {
+	s.coverMu.Lock()
+	if s.coverSources == nil {
+		s.coverSources = make(map[string]coverSource)
+	}
+	for _, it := range items {
+		name := strings.TrimSpace(it.Name)
+		rawURL := strings.TrimSpace(it.URL)
+		if name == "" || rawURL == "" || !safeCoverName.MatchString(name) || strings.Contains(name, "..") {
+			continue
+		}
+		s.coverSources[name] = coverSource{url: rawURL, cookies: strings.TrimSpace(it.Cookies)}
+	}
+	s.coverMu.Unlock()
+	return s.wrapper.LoopbackURL("/cover/")
+}
+
+func (s *remoteServer) lookupCoverSource(name string) (coverSource, bool) {
+	s.coverMu.Lock()
+	src, ok := s.coverSources[name]
+	s.coverMu.Unlock()
+	return src, ok
 }
 
 func (s *remoteServer) fetchAndStoreCover(ctx context.Context, name, rawURL, cookies string) (string, error) {
@@ -40,50 +81,91 @@ func (s *remoteServer) fetchAndStoreCover(ctx context.Context, name, rawURL, coo
 		if strings.TrimSpace(rawURL) == "" {
 			return "", &rpcError{Code: "unavailable", Message: "cover url is required"}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("User-Agent", playerAgent)
-		req.Header.Set("Referer", "https://music.apple.com/")
-		if strings.TrimSpace(cookies) != "" {
-			req.Header.Set("Cookie", cookies)
-		}
-		resp, err := s.httpCli.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("cover HTTP %d", resp.StatusCode)
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
-		if err != nil {
-			return "", err
-		}
-		if int64(len(data)) > maxCoverBytes {
-			return "", errors.New("cover exceeds 16 MiB limit")
-		}
-		tmp, err := os.CreateTemp(dir, ".cover-*.part")
-		if err != nil {
-			return "", err
-		}
-		tmpPath := tmp.Name()
-		if _, err := tmp.Write(data); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-			return "", err
-		}
-		if err := tmp.Close(); err != nil {
-			_ = os.Remove(tmpPath)
-			return "", err
-		}
-		if err := os.Rename(tmpPath, dst); err != nil {
-			_ = os.Remove(tmpPath)
+		if err := s.downloadCoverOnce(ctx, dir, dst, name, rawURL, cookies); err != nil {
 			return "", err
 		}
 	}
 	return s.wrapper.LoopbackURL("/cover/" + name), nil
+}
+
+func (s *remoteServer) downloadCoverOnce(ctx context.Context, dir, dst, name, rawURL, cookies string) error {
+	s.coverMu.Lock()
+	if s.coverInflight == nil {
+		s.coverInflight = make(map[string]*coverFlight)
+	}
+	if fl, ok := s.coverInflight[name]; ok {
+		s.coverMu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	fl := &coverFlight{done: make(chan struct{})}
+	s.coverInflight[name] = fl
+	s.coverMu.Unlock()
+
+	// Detach from a single caller's cancellation so sibling waiters still finish.
+	dlCtx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
+	err := s.downloadCoverFile(dlCtx, dir, dst, rawURL, cookies)
+	cancel()
+
+	fl.err = err
+	close(fl.done)
+	s.coverMu.Lock()
+	delete(s.coverInflight, name)
+	s.coverMu.Unlock()
+	return err
+}
+
+func (s *remoteServer) downloadCoverFile(ctx context.Context, dir, dst, rawURL, cookies string) error {
+	if coverFileExists(dst) {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", playerAgent)
+	req.Header.Set("Referer", "https://music.apple.com/")
+	if strings.TrimSpace(cookies) != "" {
+		req.Header.Set("Cookie", cookies)
+	}
+	resp, err := s.httpCli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("cover HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > maxCoverBytes {
+		return errors.New("cover exceeds 16 MiB limit")
+	}
+	tmp, err := os.CreateTemp(dir, ".cover-*.part")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (s *remoteServer) handleCoverGet(w http.ResponseWriter, r *http.Request) {
@@ -94,8 +176,15 @@ func (s *remoteServer) handleCoverGet(w http.ResponseWriter, r *http.Request) {
 	}
 	full := filepath.Join(s.coversDirectory(), name)
 	if !coverFileExists(full) {
-		http.NotFound(w, r)
-		return
+		src, ok := s.lookupCoverSource(name)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := s.fetchAndStoreCover(r.Context(), name, src.url, src.cookies); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, full)

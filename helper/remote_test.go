@@ -587,6 +587,29 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 	if badCov := h.call("cover", map[string]any{"name": "../evil.jpg", "url": coverSrc.URL}); badCov.OK {
 		t.Fatalf("expected path traversal rejection, got %+v", badCov)
 	}
+
+	// coverRegister RPC + on-demand loopback GET (fetches lazily and caches on disk)
+	regRes := h.call("coverRegister", map[string]any{
+		"items": []map[string]any{
+			{"name": "lazy-cover.jpg", "url": coverSrc.URL + "/lazy.jpg", "cookies": "media-user-token=lazy"},
+		},
+	})
+	if !regRes.OK {
+		t.Fatalf("coverRegister failed: %+v", regRes.Error)
+	}
+	baseURL := mustMap(t, regRes.Result)["baseUrl"].(string)
+	lazyResp, err := http.Get(baseURL + "lazy-cover.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lazyData, _ := io.ReadAll(lazyResp.Body)
+	_ = lazyResp.Body.Close()
+	if lazyResp.StatusCode != http.StatusOK || !bytes.Contains(lazyData, []byte("test-jpeg-bytes")) {
+		t.Fatalf("GET lazy cover = %d %q", lazyResp.StatusCode, lazyData)
+	}
+	if gotCookie != "media-user-token=lazy" {
+		t.Fatalf("lazy cover cookie = %q", gotCookie)
+	}
 }
 
 func TestUnreachableRemoteWrapperIsSetupError(t *testing.T) {

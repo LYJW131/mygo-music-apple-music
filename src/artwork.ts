@@ -1,5 +1,7 @@
 // Covers. Apple's catalog ones are templates the app sizes; those the
-// listener uploaded are fetched through amhelper and cached in host.dataDir.
+// listener uploaded (blobstore.apple.com) are registered with amhelper's
+// loopback proxy so MyGo Music fetches them on demand and amhelper caches
+// them on disk in host.dataDir without ever blocking playlists() or timing out.
 
 import { helperMissing, rpc } from "./amhelper.ts";
 import type { Artwork } from "./types/apple.ts";
@@ -15,11 +17,8 @@ export function art(artwork: Artwork | undefined): string | undefined {
     .replace("{f}", "jpg");
 }
 
-const COVERS_KEPT = 500;
-const COVER_FETCHES = 8;
-const queue: { name: string; url: string; done: (ok: boolean) => void }[] = [];
-const inflight = new Map<string, Promise<boolean>>();
-let fetching = 0;
+let coverBaseURL = "";
+const registered = new Set<string>();
 
 function blobstoreItem(artwork: Artwork | undefined): { name: string; url: string } | null {
   const url = artwork?.url;
@@ -28,48 +27,33 @@ function blobstoreItem(artwork: Artwork | undefined): { name: string; url: strin
   return name ? { name, url } : null;
 }
 
-function scheduleCover(name: string, url: string): Promise<boolean> {
-  const existing = inflight.get(name);
-  if (existing) return existing;
-  const p = new Promise<boolean>((resolve) => {
-    queue.push({ name, url, done: resolve });
-    for (let i = 0; i < COVER_FETCHES; i++) void keepCovers();
-  }).finally(() => {
-    inflight.delete(name);
-  });
-  inflight.set(name, p);
-  return p;
-}
-
 /**
- * Fetches any uncached blobstore covers before returning, bounded by timeoutMs
- * so the first render of playlists and library pages has covers ready instead
- * of returning undefined until the next refresh.
+ * Registers uncached blobstore covers with amhelper's local HTTP proxy in one
+ * instant RPC so keptArt() immediately returns a working loopback URL instead
+ * of waiting on network downloads or returning undefined.
  */
-export async function ensureCovers(artworks: (Artwork | undefined)[], timeoutMs = 8000): Promise<void> {
+export async function ensureCovers(artworks: (Artwork | undefined)[], _timeoutMs?: number): Promise<void> {
   if (helperMissing()) return;
   const kept = host.storage.get<Record<string, number>>("covers") ?? {};
-  const pending: Promise<boolean>[] = [];
+  const items: { name: string; url: string }[] = [];
   const seen = new Set<string>();
   for (const artwork of artworks) {
     const item = blobstoreItem(artwork);
     if (!item || kept[item.name] || seen.has(item.name)) continue;
+    if (coverBaseURL && registered.has(item.name)) continue;
     seen.add(item.name);
-    pending.push(scheduleCover(item.name, item.url));
+    items.push({ name: coverFileName(item.name), url: item.url });
   }
-  if (!pending.length) return;
-  if (timeoutMs <= 0) {
-    await Promise.allSettled(pending);
-    return;
+  if (!items.length) return;
+  try {
+    const res = await rpc<{ baseUrl?: string }>("coverRegister", { items }, 10_000);
+    if (res?.baseUrl) {
+      coverBaseURL = res.baseUrl;
+      for (const name of seen) registered.add(name);
+    }
+  } catch {
+    // Platform without amhelper or transient startup failure; keptArt falls back cleanly.
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.allSettled(pending),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
 }
 
 /** A cover of the library, which may be the listener's own. */
@@ -80,7 +64,16 @@ export function keptArt(artwork: Artwork | undefined): string | undefined {
   if (!name) return undefined;
   const kept = host.storage.get<Record<string, number>>("covers") ?? {};
   if (kept[name]) return fileURL(coverPath(name));
-  void scheduleCover(name, url);
+  if (coverBaseURL) {
+    if (!registered.has(name)) {
+      registered.add(name);
+      void rpc("coverRegister", { items: [{ name: coverFileName(name), url }] }, 10_000).catch(() => {
+        registered.delete(name);
+      });
+    }
+    return `${coverBaseURL}${coverFileName(name)}`;
+  }
+  void ensureCovers([artwork]);
   return undefined;
 }
 
@@ -99,42 +92,4 @@ const coverPath = (name: string): string => `${host.dataDir}/${coverFileName(nam
 export function fileURL(path: string): string {
   path = path.replace(/\\/g, "/");
   return "file://" + (path.startsWith("/") ? "" : "/") + encodeURI(path);
-}
-
-async function keepOne(name: string, url: string): Promise<boolean> {
-  if (helperMissing()) return false;
-  try {
-    const res = await rpc<{ url?: string }>("cover", { name: coverFileName(name), url }, 180_000);
-    return !!res?.url;
-  } catch {
-    return false;
-  }
-}
-
-async function keepCovers(): Promise<void> {
-  if (fetching >= COVER_FETCHES || !queue.length) return;
-  fetching++;
-  try {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const { name, url, done } = next;
-      let ok = false;
-      try {
-        ok = await keepOne(name, url);
-        if (ok) {
-          const kept = host.storage.get<Record<string, number>>("covers") ?? {};
-          kept[name] = Date.now();
-          const names = Object.keys(kept);
-          if (names.length > COVERS_KEPT) {
-            names.sort((a, b) => kept[a] - kept[b]);
-            for (const old of names.slice(0, names.length - COVERS_KEPT)) delete kept[old];
-          }
-          host.storage.set("covers", kept);
-        }
-      } finally {
-        done(ok);
-      }
-    }
-  } finally {
-    fetching--;
-  }
 }

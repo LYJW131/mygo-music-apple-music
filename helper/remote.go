@@ -75,6 +75,10 @@ type remoteServer struct {
 	storefront      string
 	listenHistory   bool
 
+	coverMu       sync.Mutex
+	coverSources  map[string]coverSource
+	coverInflight map[string]*coverFlight
+
 	closeOnce sync.Once
 }
 
@@ -404,6 +408,14 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			return nil, err
 		}
 		return s.wrapper.WaitLogin(s.ctx, p.SessionID, time.Duration(p.TimeoutMs)*time.Millisecond)
+	case "coverRegister":
+		var p struct {
+			Items []coverRegisterItem `json:"items"`
+		}
+		if err := decodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"baseUrl": s.registerCovers(p.Items)}, nil
 	case "cover":
 		var p struct {
 			Name    string `json:"name"`

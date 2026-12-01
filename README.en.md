@@ -16,9 +16,9 @@ external server required. Web sign-in (256 kbps AAC) and remote wrappers are als
 >   **Wrapper (lossless)** with **Wrapper Address** left empty to sign in via Apple ID and play Lossless / Atmos / HE-AAC
 >   without a VM or remote server.
 > - **Direct playback via `amhelper`**: bypasses MyGo Music's fixed 48 kHz resampling to output at each song's native
->   sample rate (with macOS hardware sample-rate matching on by default) and drops the ffmpeg requirement. You **must**
->   allow the plugin to start programs under **Plugins > Apple Music**; platforms without `amhelper` (such as Windows
->   arm64) no longer fall back to ffmpeg.
+>   sample rate (with macOS hardware sample-rate matching on by default) and drops the ffmpeg requirement. `amhelper` ships
+>   for all 6 desktop platforms (including Windows arm64); you **must** allow the plugin to start programs under **Plugins
+>   > Apple Music** (other platforms without `amhelper` no longer fall back to ffmpeg).
 > - **Upgrading from 0.3.x**: existing remote **Wrapper Address** and sign-in state carry over automatically; choose your
 >   tier in the plugin's own **Audio Quality** setting (**Hi-Res Lossless** by default) instead of MyGo Music's global
 >   quality menu.
@@ -29,9 +29,9 @@ external server required. Web sign-in (256 kbps AAC) and remote wrappers are als
 1. Click the badge above, and MyGo Music asks to install it; or paste `https://github.com/LYJW131/mygo-music-apple-music` in
    Plugins > `+`, in the sidebar. In MyGo Music 0.1.25 and earlier, Plugins is in Settings, here and below.
 2. Choose **Apple Music** as the source.
-3. Allow Apple Music to start programs in Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
-   on this machine and plays them itself, not through MyGo Music's player, so its 48 kHz output doesn't apply and
-   there's no ffmpeg to install. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
+3. Allow Apple Music to start programs in Plugins > Apple Music. The plugin's own `amhelper` (shipped for x64 and arm64
+   on macOS, Windows and Linux) decrypts songs on this machine and plays them itself, not through MyGo Music's player,
+   so its 48 kHz output doesn't apply and there's no ffmpeg to install.
 4. Sign in (recommended: built-in local wrapper for lossless):
    - Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
    - Click Sign In and enter your Apple ID, password, and two-factor verification code in the sign-in window.
@@ -220,7 +220,7 @@ Others come from what a plugin is:
 - **Where it runs**: in MyGo Music's JavaScript runtime, 30 seconds a call at most, in at most 256 MB, without Node's
   APIs. Decrypting, fetching and playing songs is done in `amhelper`, which comes with the plugin.
 - **The helper needs allowing**: `amhelper` is a program of its own, which you allow the plugin to start in Plugins >
-  Apple Music. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
+  Apple Music. On a platform without `amhelper`, nothing plays.
 
 ## Keeping up with MyGo Music
 

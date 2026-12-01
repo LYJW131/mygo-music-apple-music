@@ -10,7 +10,7 @@
 > **0.4.0 相比 0.3.x 的主要变化与注意事项**
 >
 > - **内置原生无损 wrapper**：macOS Apple 芯片、Windows x64、Linux x64 开箱即用，选「Wrapper（无损）」且留空「Wrapper 地址」即可弹窗登录 Apple ID 播无损 / 全景声 / HE-AAC，无需虚拟机或自建服务。
-> - **改为 `amhelper` 直接出声**：跳过 MyGo Music 固定 48 kHz 重采样，按歌曲原采样率输出（macOS 默认匹配硬件采样率），无需安装 ffmpeg；但**必须**在「插件 → Apple Music」里允许启动程序，无 `amhelper` 的平台（如 Windows arm64）不再回退 ffmpeg。
+> - **改为 `amhelper` 直接出声**：跳过 MyGo Music 固定 48 kHz 重采样，按歌曲原采样率输出（macOS 默认匹配硬件采样率），无需安装 ffmpeg；全 6 个桌面平台（含 Windows arm64）均自带 `amhelper`，但**必须**在「插件 → Apple Music」里允许启动程序（未打包 `amhelper` 的其他平台不再回退 ffmpeg）。
 > - **升级兼容与设置变化**：从 0.3.x 升级会自动保留已填的远程 **Wrapper 地址**与登录状态；音质档位改在插件设置的**音质**里选择（默认高解析度无损），不再受 MyGo Music 全局音质选项控制。
 > - **最低版本要求**：需要 MyGo Music `0.1.23` 及以上版本。
 
@@ -18,7 +18,7 @@
 
 1. 点上面的徽章，MyGo Music 会问是否安装；或者在侧边栏的「插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。MyGo Music 0.1.25 及更早的版本里，「插件」在「设置」里，下同。
 2. 来源选择 **Apple Music**。
-3. 在「插件 → Apple Music」里允许启动程序。插件自带的 `amhelper` 在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。没有 `amhelper` 的平台（如 Windows arm64）无法播放。
+3. 在「插件 → Apple Music」里允许启动程序。插件自带的 `amhelper`（覆盖 macOS / Windows / Linux 的 x64 与 arm64）在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。
 4. 登录账户（推荐直接用内置本地 wrapper 播放无损）：
    - **登录来源**选择 **Wrapper（无损）**，**Wrapper 地址**保持留空。
    - 点登录，在弹出的登录窗口里输入有效订阅的 Apple ID、密码，按提示输入双重认证验证码即可。
@@ -154,7 +154,7 @@ MyGo Music 是支持多种音源的通用播放器，插件接口只要求音源
 
 - **只交数据，不画界面**：页面长什么样、按钮放在哪、界面上的文字，都由 MyGo Music 决定，插件只能改自己交出去的标题（MyGo Music 0.1.24 起也包括「喜爱歌曲」「资料库专辑」两页的页面标题），「收藏」「喜欢」这类按钮和提示的说法改不了；页面也只在你点开时才向插件要。
 - **运行环境**：插件跑在 MyGo Music 的 JavaScript 运行时里，每次调用最多 30 秒，内存上限 256 MB，没有 Node 接口。解密、下载和出声都放在随插件附带的 `amhelper` 里。
-- **helper 要授权**：`amhelper` 是一个独立程序，要你在「插件」页里允许插件启动程序。没有 `amhelper` 的平台（如 Windows arm64）无法播放。
+- **helper 要授权**：`amhelper` 是一个独立程序，要你在「插件」页里允许插件启动程序。没有 `amhelper` 的平台无法播放。
 
 ## 跟随 MyGo Music 更新
 

@@ -21,9 +21,9 @@ import (
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags
-// "-X main.runtimeReleaseTag=v0.4.1" so prereleases and releases download the
+// "-X main.runtimeReleaseTag=v0.4.2" so prereleases and releases download the
 // matching native-runtime archive.
-var runtimeReleaseTag = "v0.4.1"
+var runtimeReleaseTag = "v0.4.2"
 
 type runtimeDownloadProgress struct {
 	Stage       string // "downloading" | "verifying" | "extracting"
@@ -79,7 +79,7 @@ func runtimeArchiveURLs() (zipURL, shaURL string) {
 	}
 	tag := strings.TrimSpace(runtimeReleaseTag)
 	if tag == "" {
-		tag = "v0.4.1"
+		tag = "v0.4.2"
 	}
 	name := fmt.Sprintf("native-runtime-%s-%s.zip", runtime.GOOS, runtime.GOARCH)
 	base := fmt.Sprintf("https://github.com/LYJW131/mygo-music-apple-music/releases/download/%s/%s", tag, name)

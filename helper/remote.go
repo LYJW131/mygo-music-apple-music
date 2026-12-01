@@ -476,7 +476,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 
 	if p.DataDir != "" {
 		s.cfgMu.Lock()
-		s.coversDir = filepath.Join(p.DataDir, "covers")
+		s.coversDir = p.DataDir
 		s.cfgMu.Unlock()
 		useSongCache(s.engine, p.DataDir, p.SongCacheMB)
 	}

@@ -43,7 +43,7 @@ export function coverName(url: string): string {
 }
 
 const coverFileName = (name: string): string => `cover-${name}.jpg`;
-const coverPath = (name: string): string => `${host.dataDir}/covers/${coverFileName(name)}`;
+const coverPath = (name: string): string => `${host.dataDir}/${coverFileName(name)}`;
 
 export function fileURL(path: string): string {
   path = path.replace(/\\/g, "/");

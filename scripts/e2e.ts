@@ -78,7 +78,7 @@ for (const version of versions) {
         CGO_ENABLED: "0",
         AM_E2E_PLUGIN: join(root, "dist/plugin"),
         AM_E2E_FAKEAPPLE: fakeapple,
-        AM_E2E_TESTDATA: join(root, "helper/internal/fairplay/testdata"),
+        AM_E2E_TESTDATA: join(root, "helper/cmd/fakeapple/testdata"),
         AM_E2E_APP_VERSION: version,
       },
     },

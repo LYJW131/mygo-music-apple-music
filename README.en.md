@@ -9,6 +9,21 @@ external server required. Web sign-in (256 kbps AAC) and remote wrappers are als
 
 [中文](README.md)
 
+> [!NOTE]
+> **What changed in 0.4.0 & upgrade notes**
+>
+> - **Built-in native lossless wrapper**: works out of the box on macOS Apple silicon, Windows x64, and Linux x64—select
+>   **Wrapper (lossless)** with **Wrapper Address** left empty to sign in via Apple ID and play Lossless / Atmos / HE-AAC
+>   without a VM or remote server.
+> - **Direct playback via `amhelper`**: bypasses MyGo Music's fixed 48 kHz resampling to output at each song's native
+>   sample rate (with macOS hardware sample-rate matching on by default) and drops the ffmpeg requirement. You **must**
+>   allow the plugin to start programs under **Plugins > Apple Music**; platforms without `amhelper` (such as Windows
+>   arm64) no longer fall back to ffmpeg.
+> - **Upgrading from 0.3.x**: existing remote **Wrapper Address** and sign-in state carry over automatically; choose your
+>   tier in the plugin's own **Audio Quality** setting (**Hi-Res Lossless** by default) instead of MyGo Music's global
+>   quality menu.
+> - **Minimum app version**: requires MyGo Music `0.1.23` or later.
+
 ## Install and use
 
 1. Click the badge above, and MyGo Music asks to install it; or paste `https://github.com/LYJW131/mygo-music-apple-music` in

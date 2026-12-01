@@ -6,6 +6,14 @@
 
 [English](README.en.md)
 
+> [!NOTE]
+> **0.4.0 相比 0.3.x 的主要变化与注意事项**
+>
+> - **内置原生无损 wrapper**：macOS Apple 芯片、Windows x64、Linux x64 开箱即用，选「Wrapper（无损）」且留空「Wrapper 地址」即可弹窗登录 Apple ID 播无损 / 全景声 / HE-AAC，无需虚拟机或自建服务。
+> - **改为 `amhelper` 直接出声**：跳过 MyGo Music 固定 48 kHz 重采样，按歌曲原采样率输出（macOS 默认匹配硬件采样率），无需安装 ffmpeg；但**必须**在「插件 → Apple Music」里允许启动程序，无 `amhelper` 的平台（如 Windows arm64）不再回退 ffmpeg。
+> - **升级兼容与设置变化**：从 0.3.x 升级会自动保留已填的远程 **Wrapper 地址**与登录状态；音质档位改在插件设置的**音质**里选择（默认高解析度无损），不再受 MyGo Music 全局音质选项控制。
+> - **最低版本要求**：需要 MyGo Music `0.1.23` 及以上版本。
+
 ## 安装和使用
 
 1. 点上面的徽章，MyGo Music 会问是否安装；或者在侧边栏的「插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。MyGo Music 0.1.25 及更早的版本里，「插件」在「设置」里，下同。

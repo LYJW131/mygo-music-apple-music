@@ -2,105 +2,43 @@
 
 [![在 MyGo Music 中安装](docs/install-badge.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放 Apple Music。插件内置原生 wrapper（[native-lite](https://github.com/AMDL-Web/native-lite)），在支持平台（macOS Apple 芯片、Windows x64、Linux x64）直接登录 Apple 账户即可播放至高 24-bit/192 kHz 的 ALAC 高解析度无损、杜比全景声和 HE-AAC，无需虚拟机或额外部署；也支持网页登录（256 kbps AAC）和远程 wrapper。
+在 [MyGo Music](https://github.com/egoist/mygo-music) 里搜索和播放 Apple Music。内置原生无损引擎，支持至高 24-bit/192 kHz ALAC 高解析度无损、杜比全景声、HE-AAC 与 256 kbps AAC。
 
 [English](README.en.md)
 
 > [!NOTE]
 > **0.4.0 相比 0.3.x 的主要变化与注意事项**
 >
-> - **内置原生无损 wrapper**：macOS Apple 芯片、Windows x64、Linux x64 开箱即用，选「Wrapper（无损）」且留空「Wrapper 地址」即可弹窗登录 Apple ID 播无损 / 全景声 / HE-AAC，无需虚拟机或自建服务。
-> - **改为 `amhelper` 直接出声**：跳过 MyGo Music 固定 48 kHz 重采样，按歌曲原采样率输出（macOS 默认匹配硬件采样率），无需安装 ffmpeg；全 6 个桌面平台（含 Windows arm64）均自带 `amhelper`，但**必须**在「插件 → Apple Music」里允许启动程序（未打包 `amhelper` 的其他平台不再回退 ffmpeg）。
-> - **升级兼容与设置变化**：从 0.3.x 升级会自动保留已填的远程 **Wrapper 地址**与登录状态；音质档位改在插件设置的**音质**里选择（默认高解析度无损），不再受 MyGo Music 全局音质选项控制。
-> - **最低版本要求**：需要 MyGo Music `0.1.23` 及以上版本。
+> - **内置原生无损 wrapper**：macOS Apple 芯片、Windows x64、Linux x64 开箱即用，无需虚拟机或自建服务器。
+> - **改由 `amhelper` 直接出声**：无需再装 ffmpeg，全 6 个桌面平台（含 Intel Mac、Windows arm64、Linux arm64）均自带 `amhelper`；**必须**在「插件 → Apple Music」里允许启动程序。
+> - **平滑升级**：保留 0.3.x 已配置的远程 **Wrapper 地址**与登录状态；音质改在插件设置的**音质**里选择（默认高解析度无损），不再受 MyGo Music 全局音质选项控制。
+> - **最低版本**：需要 MyGo Music `0.1.23` 及以上。
 
 ## 安装和使用
 
-1. 点上面的徽章，MyGo Music 会问是否安装；或者在侧边栏的「插件 → `+`」里粘贴 `https://github.com/LYJW131/mygo-music-apple-music`。MyGo Music 0.1.25 及更早的版本里，「插件」在「设置」里，下同。
-2. 来源选择 **Apple Music**。
-3. 在「插件 → Apple Music」里允许启动程序。插件自带的 `amhelper`（覆盖 macOS / Windows / Linux 的 x64 与 arm64）在本机解密歌曲并直接出声，不经过 MyGo Music 的播放器，所以不受它 48 kHz 输出的限制，也不用另装 ffmpeg。
-4. 登录账户（推荐直接用内置本地 wrapper 播放无损）：
-   - **登录来源**选择 **Wrapper（无损）**，**Wrapper 地址**保持留空。
-   - 点登录，在弹出的登录窗口里输入有效订阅的 Apple ID、密码，按提示输入双重认证验证码即可。
-   - 内置 wrapper 基于 [native-lite](https://github.com/AMDL-Web/native-lite) 原生运行，不需要虚拟机或 Docker；只在播放或登录时按需启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
+1. 点上方徽章安装，或在侧边栏「插件 → `+`」粘贴 `https://github.com/LYJW131/mygo-music-apple-music`（MyGo Music 0.1.25 及更早版本里，「插件」在「设置」里，下同）。
+2. 音源切到 **Apple Music**，在「插件 → Apple Music」里允许启动程序。
+3. **登录来源**选 **Wrapper（无损）**、**Wrapper 地址**保持留空，点登录输入 Apple ID、密码与双重认证验证码即可。
+4. 按需在插件设置里选择**音质**（默认**高解析度无损**）。
 
-如果只需要 256 kbps AAC，或者所在平台暂不支持内置 wrapper，也可以在**登录来源**里选择网页登录，或改用下方的令牌 / 远程 wrapper 方式。
+> 内置无损支持 macOS Apple 芯片、Windows x64 与 Linux x64。其他平台、只需要 256 kbps AAC，或使用通行密钥 / 自建服务器，请看下方[其他登录方式与远程 Wrapper](#lossless)。
 
-<a id="media-user-token"></a>
+## 功能与技术亮点
 
-### 其他登录方式：media-user-token
-
-Media User Token 可代替网页登录（播放 AAC）；选择 **Wrapper（无损）** 且填了 **Wrapper 地址** 时，它就是登录账户，远程 wrapper 只负责解密。使用内置本地 wrapper 时会忽略这一项。若账户启用了通行密钥或安全密钥，可在自己的浏览器里登录后把令牌交给插件：
-
-1. 在已经登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），「Application / 存储 → Cookies → `https://music.apple.com`」里复制 `media-user-token` 的值。
-2. 粘贴到「插件 → Apple Music → **Media User Token**」。也可以直接粘贴整段 Cookie。
-
-填好即登录，清空这一项即退出登录。令牌失效后（一般几个月）重新复制一个粘贴进去。
-
-<a id="wrapper-account"></a>
-
-### 其他登录方式：远程 wrapper 里的账户
-
-如果希望复用已部署的远程 `wrapper-manager`，选择 **Wrapper（无损）** 并填好 **Wrapper 地址**（需要时填 **Wrapper 密钥**）后，**Wrapper 账户** 填写远程 wrapper 里账户的 Apple ID 或实例 ID（不能填地区代码），留空则使用第一个可用账户。插件向远程 wrapper 获取并刷新这个账户的令牌；此时若同时填了 **Media User Token**，则以令牌账户为准，远程 wrapper 只负责解密。
-
-## 功能
-
-- 首页推荐、最近播放、电台、资料库专辑、资料库歌单、最近添加。
-- 把歌曲添加到个人收藏。
-- 添加内容到资料库、从资料库中移除。
-- 新建、重命名、删除歌单，在歌单中添加、移除曲目和调整顺序。
-- 播放你上传到资料库的歌曲（需要 `amhelper`）。
-- 完整歌词支持，有逐字时间的按字显示，显示翻译。账户显示你的 Apple Music 名称和头像。
-- 可选无损、高解析度无损、杜比全景声（耳机版、扬声器版）和 HE-AAC，没有 wrapper 或获取失败时自动回退到 AAC。
-- 插件设置里的**音量平衡**（默认开）按 Apple 测得的单曲和专辑响度，让每首歌一样响。
-- 在 MyGo Music 里播放的歌曲会像在 Apple 自己的 App 里一样计入收听历史记录：暂停、继续、拖动、播完都按实际播放位置上报，从专辑或歌单页播放的会出现在「最近播放」里。可在插件设置的「使用收听历史记录」里选「关」。
-
-<a id="lossless"></a>
-
-## 无损、高解析度无损与音质设置
-
-### 内置本地 wrapper（默认推荐，原生运行）
-
-插件默认通过内置的 [native-lite](https://github.com/AMDL-Web/native-lite) 在本机原生运行 Apple Music 解密服务（支持 macOS Apple 芯片、Windows x64 与 Linux x64，无需虚拟机或 Docker）。`amhelper` 拿到密钥模板后在本机边下载边解密并直接出声：
-
-1. **登录来源**选 **Wrapper（无损）**，**Wrapper 地址**保持留空。
-2. 登录 Apple 账户并完成双重认证。
-3. 在**音质**里选要播的档位（默认**高解析度无损**）。
-
-本地 wrapper 按需启动（一两秒），空闲 5 分钟自动关闭，不常驻内存。
-
-### 远程 wrapper（可选）
-
-如果希望在服务器或另一台机器上统一托管多账户，或当前设备架构没有内置 wrapper，可以填远程 wrapper：
-
-1. 部署一个 wrapper-manager（见下表）并登录你的 Apple Music 账户（不一定要与应用中的账户一致，但地区不同时有可能无法获取对应音轨流和密钥）。
-2. 在「插件 → Apple Music」里把**登录来源**设为 **Wrapper（无损）**，填 **Wrapper 地址**；wrapper 检查密钥时再填 **Wrapper 密钥**。
-3. 在**音质**里选要播的档位。
-
-| 你的情况                                                            | 怎么部署                                                                                                                                                                                                  |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 已经在用 [AMDL](https://github.com/AMDL-Web/apple-music-downloader) | 直接用 AMDL 运行的 wrapper（`amdl wrapper install` 或桌面版设置引导装的那个），地址在 AMDL 的设置里                                                                                                       |
-| Linux x86_64 电脑或服务器                                           | [wrapper-manager](https://github.com/AMDL-Web/wrapper/tree/amdl/manager) 原生运行或用 Docker，默认端口 8080                                                                                               |
-| macOS、Windows、Linux arm64、群晖等                                 | wrapper-manager 的 [QEMU 版本](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu)，需要硬件虚拟化                                                         |
-| 部署在 Cloudflare                                                   | [一键部署](https://github.com/AMDL-Web/wrapper/tree/amdl/cloudflare)到 Cloudflare Containers（需要 Workers 付费计划），部署时设置的 `API_KEY` 填进 **Wrapper 密钥**；中国大陆需要给 Worker 绑定自己的域名 |
-
-- 一个 wrapper-manager 最多登录 10 个账户，按歌曲所在的国家或地区选账户。
-- 能访问 wrapper 端口的人都能使用你的账户，不要把没有密钥保护的 wrapper 暴露到公网。
-- 插件设置里的**音质**：**高解析度无损**（默认）按每首歌的最高规格，最高 24 位/192 kHz；**无损**不超过 24 位/48 kHz；**杜比全景声（耳机）**、**杜比全景声（扬声器）** 是 Apple 的双耳版和缩混版；**高效**是 HE-AAC；**高质量**是 256 kbps AAC，不用 wrapper。旧版**无损音质**设置填了 `lossless` 的，沿用为**无损**。
-- **歌曲缓存**保存播过的歌，重播更快；选「关」可停用。
-- `amhelper` 按每首歌自己的采样率输出。macOS 上**匹配硬件采样率**（默认开）还会把输出设备切到歌曲的采样率，退出时改回去。
+- **完整目录与资料库**：首页推荐、排行榜、电台、搜索、最近添加、资料库专辑与歌单、收藏与资料库管理、新建/重命名/删除/编辑歌单、播放上传歌曲、逐字歌词与翻译。
+- **原生无损免部署**：基于 [native-lite](https://github.com/AMDL-Web/native-lite) 在本机原生运行 Apple Music 解密服务，无需虚拟机或 Docker；登录与播放时按需秒级启动，空闲 5 分钟自动关闭不占内存。
+- **原采样率直出播放**：底层与 [Ringo](https://github.com/LYJW131/ringo) 共用纯 Go 的 [amcore-go](https://github.com/AMDL-Web/amcore-go) 引擎，由 `amhelper` 直接输出音频，绕过 MyGo Music 固定 48 kHz 重采样（macOS 默认支持**匹配硬件采样率**，退出自动恢复）。
+- **播放体验细节**：内置**音量平衡**（按 Apple 单曲/专辑响度拉齐）、**歌曲缓存**（默认 2 GB，重播秒开）以及按真实播放位置上报的**收听历史记录**（可在插件设置里关闭）。
 
 <a id="ringo"></a>
 
 ## 与 Ringo 对照
 
-[Ringo](https://github.com/LYJW131/ringo) 是同一作者的另一个项目：一个独立的 Apple Music 客户端，从 MyGo Music 分支出来，把这个插件的 Apple Music 代码用 Go 重写后直接编了进去。
-
-现在两边的底层播放已经基本统一：向 Apple 请求的内容相同，音频解密、直出播放、音量平衡、收听历史和本地/远程 wrapper 管理都共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 与 [native-lite](https://github.com/AMDL-Web/native-lite) 的同一套实现。核心差别集中在上层界面：插件只能通过 MyGo Music 的插件接口交出数据，Ringo 可以直接改应用本身。
+[Ringo](https://github.com/LYJW131/ringo) 是同一作者的独立 Apple Music 客户端，底层播放与无损解密和本插件共用同一套 `amcore-go` + `native-lite` 实现。两边播放能力、音质档位、逐字歌词、歌单编辑和内置无损已基本一致，核心差别在上层界面（插件只能交数据，Ringo 直接改应用本身）。
 
 ### 界面与功能差异（左：MyGo Music + 插件，右：Ringo）
 
-两边的播放能力、音质档位、逐字歌词、歌单编辑与原生内置 wrapper 已经一致，下面只列有差异的地方；图上能直接看出的差异写在对应对照图旁边，图上看不出的列在下方表格里。
+下面只列有差异的地方：图上能直接看出的写在对照图旁边，图上看不出的列在下方表格里。
 
 - **主页与侧边栏**：Ringo 采用 Apple Music 3:4 竖版推荐卡片与大图版式，侧边栏支持置顶内容（置顶、取消置顶与拖动排序），底部播放栏显示当前音质，界面和文案也按 Apple Music 习惯重排；插件只能交出数据，版式、播放栏与文案都由 MyGo Music 决定。
 
@@ -156,16 +94,52 @@ MyGo Music 是支持多种音源的通用播放器，插件接口只要求音源
 - **运行环境**：插件跑在 MyGo Music 的 JavaScript 运行时里，每次调用最多 30 秒，内存上限 256 MB，没有 Node 接口。解密、下载和出声都放在随插件附带的 `amhelper` 里。
 - **helper 要授权**：`amhelper` 是一个独立程序，要你在「插件」页里允许插件启动程序。没有 `amhelper` 的平台无法播放。
 
+<a id="lossless"></a>
+
+## 其他登录方式与远程 Wrapper
+
+### 音质档位说明
+
+插件设置里的**音质**支持：**高解析度无损**（默认，最高 24-bit/192 kHz ALAC）、**无损**（最高 24-bit/48 kHz ALAC）、**杜比全景声（耳机 / 扬声器）**、**高效**（HE-AAC）与**高质量**（256 kbps AAC，无需 wrapper）。没有 wrapper 或歌曲无对应规格时自动回退 AAC。
+
+<a id="media-user-token"></a>
+
+### 网页登录与 media-user-token
+
+只需要 256 kbps AAC，或当前设备暂不支持内置 wrapper 时，可把**登录来源**改为**网页登录**直接登录。若账户启用了通行密钥或安全密钥，也可手动提供令牌：
+
+1. 在浏览器已登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），在「Application / 存储 → Cookies → `https://music.apple.com`」复制 `media-user-token`。
+2. 粘贴到「插件 → Apple Music → **Media User Token**」（整段 Cookie 亦可）。填好即登录，清空即退出；使用内置本地 wrapper 时会忽略此项。
+
+<a id="wrapper-account"></a>
+
+### 连接远程 Wrapper（可选）
+
+如果希望在服务器或另一台机器上统一托管多账户，或当前架构没有内置 wrapper（如 Intel Mac、Windows arm64、Linux arm64），可改连远程 `wrapper-manager`：
+
+1. 按下表部署 `wrapper-manager` 并登录 Apple Music 账户。
+2. 在「插件 → Apple Music」里将**登录来源**设为 **Wrapper（无损）**，填写 **Wrapper 地址**（以及需要时的 **Wrapper 密钥**）。
+3. **Wrapper 账户**填写远程 wrapper 里账户的 Apple ID 或实例 ID（不能填地区代码；留空默认用第一个可用账户）。若同时填了 **Media User Token**，则以令牌账户为准，远程 wrapper 只负责解密。
+
+| 你的情况                                                            | 怎么部署                                                                                                                                                                    |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 已经在用 [AMDL](https://github.com/AMDL-Web/apple-music-downloader) | 直接复用 AMDL 运行的 wrapper，地址在 AMDL 设置里                                                                                                                            |
+| Linux x86_64 电脑或服务器                                           | [wrapper-manager](https://github.com/AMDL-Web/wrapper/tree/amdl/manager) 原生运行或 Docker（默认端口 8080）                                                                 |
+| macOS、Windows、Linux arm64、群晖等                                 | wrapper-manager 的 [QEMU 版本](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu)（需硬件虚拟化）                           |
+| 部署在 Cloudflare                                                   | [一键部署](https://github.com/AMDL-Web/wrapper/tree/amdl/cloudflare)到 Cloudflare Containers（Workers 付费计划），`API_KEY` 填进 **Wrapper 密钥**；中国大陆需绑定自定义域名 |
+
+> 一个 `wrapper-manager` 最多登录 10 个账户并按曲目地区自动匹配；请勿将无密钥保护的 wrapper 暴露到公网。
+
 ## 跟随 MyGo Music 更新
 
-MyGo Music 发新版本后，会有一个自动化流程检查这个版本是否影响插件：Claude 阅读上游改动、实际运行测试，然后在[跟踪 issue](https://github.com/LYJW131/mygo-music-apple-music/issues/2) 里写下结论（无需更新、可选更新、需要更新或已失效）。它也对照上面的[插件方案的限制](#limits)，看这个版本的插件接口有没有补上其中某一条，有就把对应的功能做出来，和兼容性修复分开各提一个草稿 PR，并改掉这份清单。需要改的会尽快跟进并发布插件新版本，MyGo 会提示你更新。
+MyGo Music 发新版本后，自动化流程会检查上游改动并跑实机测试，在[跟踪 issue](https://github.com/LYJW131/mygo-music-apple-music/issues/2) 记录结论，并对照[插件方案的限制](#limits)自动跟进新解锁的能力。
 
 ## 隐私
 
-- media-user-token 以**明文形式**保存在插件数据目录里，只发给 Apple，退出登录只删本机。在设置里填写的令牌也以明文保存在插件设置里。用 wrapper 里的账户登录时，令牌由 `amhelper` 从 wrapper 取来，同样保存在插件数据目录里。
-- 开启「使用收听历史记录」时（默认开启），`amhelper` 按暂停、拖动和播完的实际位置，把播放行为和插件推测的来源专辑或歌单发给 Apple（`universal-activity-service.itunes.apple.com`），和 Apple Music 网页版上报的一样。
-- Wrapper 密钥保存在插件设置里，只发给设置的 wrapper 地址。`amhelper` 只监听本机，要带随机路径才能访问；它在插件数据目录里缓存解密密钥、歌曲信息和播放过的歌（最多 2 GB，最久没播的先删），以及最近播放的 20 首你上传的歌曲。
+- `media-user-token` 仅保存在本机插件数据目录 / 设置中并只发给 Apple，退出登录即清除本机缓存。
+- 开启「使用收听历史记录」（默认开）时，`amhelper` 按真实播放位置向 Apple 上报播放记录，与网页版一致。
+- `amhelper` 仅监听本机回环随机路径；本地缓存密钥、歌曲信息、播过的歌（默认最多 2 GB）与最近 20 首上传曲目，Wrapper 密钥仅发往你填写的地址。
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)，播放与无损底层共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 与 [native-lite](https://github.com/AMDL-Web/native-lite)，无损部分实现基于 [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader)、[wrapper](https://github.com/WorldObservationLog/wrapper) 和 [Temari](https://github.com/WorldObservationLog/Temari)。仅供有 Apple Music 订阅的个人收听，与 Apple 无关；使用 music.apple.com 网页播放器接口，Apple 改接口时可能失效。
+[AGPL-3.0](LICENSE)。底层播放与无损共用 [amcore-go](https://github.com/AMDL-Web/amcore-go) 与 [native-lite](https://github.com/AMDL-Web/native-lite)，无损部分基于 [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader)、[wrapper](https://github.com/WorldObservationLog/wrapper) 和 [Temari](https://github.com/WorldObservationLog/Temari)。仅供有 Apple Music 订阅的个人收听，与 Apple 无关。

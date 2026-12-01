@@ -2,147 +2,62 @@
 
 [![Install in MyGo Music](docs/install-badge.en.svg)](https://lyjw131.github.io/mygo-music-apple-music/install.html)
 
-Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music). With the built-in native wrapper
-([native-lite](https://github.com/AMDL-Web/native-lite)), signing in with your Apple account plays Hi-Res Lossless ALAC
-up to 24-bit/192 kHz, Dolby Atmos and HE-AAC out of the box on macOS Apple silicon, Windows x64 and Linux x64—no VM or
-external server required. Web sign-in (256 kbps AAC) and remote wrappers are also supported.
+Search and play Apple Music in [MyGo Music](https://github.com/egoist/mygo-music). Ships with a built-in native
+lossless engine supporting up to 24-bit/192 kHz Hi-Res Lossless ALAC, Dolby Atmos, HE-AAC and 256 kbps AAC.
 
 [中文](README.md)
 
 > [!NOTE]
 > **What changed in 0.4.0 & upgrade notes**
 >
-> - **Built-in native lossless wrapper**: works out of the box on macOS Apple silicon, Windows x64, and Linux x64—select
->   **Wrapper (lossless)** with **Wrapper Address** left empty to sign in via Apple ID and play Lossless / Atmos / HE-AAC
->   without a VM or remote server.
-> - **Direct playback via `amhelper`**: bypasses MyGo Music's fixed 48 kHz resampling to output at each song's native
->   sample rate (with macOS hardware sample-rate matching on by default) and drops the ffmpeg requirement. `amhelper` ships
->   for all 6 desktop platforms (including Windows arm64); you **must** allow the plugin to start programs under **Plugins
->   > Apple Music** (other platforms without `amhelper` no longer fall back to ffmpeg).
-> - **Upgrading from 0.3.x**: existing remote **Wrapper Address** and sign-in state carry over automatically; choose your
->   tier in the plugin's own **Audio Quality** setting (**Hi-Res Lossless** by default) instead of MyGo Music's global
->   quality menu.
+> - **Built-in native lossless wrapper**: works out of the box on macOS Apple silicon, Windows x64, and Linux x64—no VM
+>   or external server required.
+> - **Direct playback via `amhelper`**: drops the ffmpeg requirement and ships native `amhelper` across all 6 desktop
+>   platforms (including Intel Mac, Windows arm64, and Linux arm64). You **must** allow the plugin to start programs under
+>   **Plugins > Apple Music**.
+> - **Smooth upgrade from 0.3.x**: existing remote **Wrapper Address** and sign-in state carry over automatically. Choose
+>   your tier in the plugin's own **Audio Quality** setting (**Hi-Res Lossless** by default) instead of MyGo Music's
+>   global quality menu.
 > - **Minimum app version**: requires MyGo Music `0.1.23` or later.
 
 ## Install and use
 
-1. Click the badge above, and MyGo Music asks to install it; or paste `https://github.com/LYJW131/mygo-music-apple-music` in
-   Plugins > `+`, in the sidebar. In MyGo Music 0.1.25 and earlier, Plugins is in Settings, here and below.
-2. Choose **Apple Music** as the source.
-3. Allow Apple Music to start programs in Plugins > Apple Music. The plugin's own `amhelper` (shipped for x64 and arm64
-   on macOS, Windows and Linux) decrypts songs on this machine and plays them itself, not through MyGo Music's player,
-   so its 48 kHz output doesn't apply and there's no ffmpeg to install.
-4. Sign in (recommended: built-in local wrapper for lossless):
-   - Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
-   - Click Sign In and enter your Apple ID, password, and two-factor verification code in the sign-in window.
-   - The built-in wrapper runs natively via [native-lite](https://github.com/AMDL-Web/native-lite) with no VM or
-     Docker; it starts on demand (in a second or two) and shuts down after 5 idle minutes.
+1. Click the badge above to install, or paste `https://github.com/LYJW131/mygo-music-apple-music` in **Plugins > `+`**
+   in the sidebar (in MyGo Music 0.1.25 and earlier, Plugins is in Settings, here and below).
+2. Switch the source to **Apple Music** and allow it to start programs under **Plugins > Apple Music**.
+3. Keep **Sign-in Source** on **Wrapper (lossless)** with **Wrapper Address** empty, then click Sign In and enter your
+   Apple ID, password, and two-factor verification code.
+4. Pick your desired level under **Audio Quality** (**Hi-Res Lossless** by default).
 
-If you only need 256 kbps AAC, or are on a platform without a built-in wrapper, you can choose web sign-in instead or
-use one of the options below.
+> The built-in lossless wrapper supports macOS Apple silicon, Windows x64, and Linux x64. For other architectures,
+> AAC-only web sign-in, passkeys, or self-hosted servers, see [Other sign-in options & remote wrapper](#lossless) below.
 
-<a id="media-user-token"></a>
+## Features & technical highlights
 
-### Other sign-in options: media-user-token
-
-A Media User Token replaces web sign-in (AAC); with **Wrapper (lossless)** and **Wrapper Address** filled, it is the
-account and the remote wrapper only decrypts. It is ignored with the built-in local wrapper. If your account uses a
-passkey or security key, sign in in your own browser and paste its token:
-
-1. On [music.apple.com](https://music.apple.com), signed in, open the developer tools (F12) and copy the value of
-   `media-user-token` under Application (Storage) > Cookies > `https://music.apple.com`.
-2. Paste it in Plugins > Apple Music > **Media User Token**. The whole cookie header works too.
-
-That signs you in; emptying it signs you out. When the token runs out (usually after some months), copy and paste a new
-one.
-
-<a id="wrapper-account"></a>
-
-### Other sign-in options: a remote wrapper's account
-
-To reuse an existing remote `wrapper-manager`, choose **Wrapper (lossless)**, fill **Wrapper Address** (and **Wrapper
-Key** if required), and set **Wrapper Account** to an account's exact Apple ID or instance ID (never a region; empty
-uses the first ready account). The plugin asks the remote wrapper for that account's token and keeps it refreshed. A
-**Media User Token** set here takes precedence as the account while the remote wrapper only decrypts.
-
-## Features
-
-- Home recommendations, recently played, stations, library albums, library playlists, recently added.
-- Adding songs to Favorite Songs.
-- Adding to the library and removing from it.
-- Creating, renaming and deleting playlists, and adding, removing and reordering their songs.
-- Playing songs you uploaded to your library (through `amhelper`).
-- Full lyrics, word by word where Apple has them, with translations. The account shows your Apple Music name and
-  picture.
-- Optional Lossless, Hi-Res Lossless, Dolby Atmos (for headphones or speakers) and HE-AAC, falling back to AAC without
-  a wrapper or when a song can't be had.
-- The plugin's **Sound Check** setting (on by default) plays songs as loud as each other, by the track and album
-  loudness Apple measured.
-- Songs played in MyGo Music count toward your listening history as in Apple's own apps: pausing, resuming, seeking and
-  playing out are reported at the real position, and songs played from an album or playlist page show in Recently
-  Played. Choose **Off** in the plugin's **Use Listening History** setting to stop it.
-
-<a id="lossless"></a>
-
-## Lossless, Hi-Res Lossless and audio quality
-
-### The built-in local wrapper (recommended, native)
-
-By default, lossless playback uses the bundled [native-lite](https://github.com/AMDL-Web/native-lite) running natively
-on macOS Apple silicon, Windows x64, and Linux x64—no VM, Docker, or separate server needed. The plugin's `amhelper`
-fetches key templates from it, decrypts audio locally as it streams, and plays directly:
-
-1. Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
-2. Sign in with your Apple account and enter the two-factor verification code if asked.
-3. Choose a level in **Audio Quality** (**Hi-Res Lossless** by default).
-
-The local wrapper starts on demand (in a second or two) and shuts down after 5 idle minutes, holding no memory in between.
-
-### A remote wrapper (optional)
-
-If you want to host multiple accounts centrally on a server or use a platform without a built-in wrapper:
-
-1. Run a wrapper-manager (see below) and sign in to your Apple Music account in it (it needn't be the account in the
-   app, but in a different country or region some songs and their keys may not be available).
-2. In Plugins > Apple Music, choose **Wrapper (lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set
-   **Wrapper Key** if the wrapper checks one.
-3. Choose a level in **Audio Quality**.
-
-| You have                                                           | Run                                                                                                                                                                                                                          |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [AMDL](https://github.com/AMDL-Web/apple-music-downloader) already | The wrapper AMDL runs (`amdl wrapper install`, or the desktop app's setup); its address is in AMDL's settings                                                                                                                |
-| A Linux x86_64 computer or server                                  | [wrapper-manager](https://github.com/AMDL-Web/wrapper/tree/amdl/manager), natively or in Docker, on port 8080 by default                                                                                                     |
-| macOS, Windows, Linux arm64, Synology…                             | wrapper-manager's [QEMU variant](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu), which needs hardware virtualization                                                     |
-| Cloudflare                                                         | [Deploy it](https://github.com/AMDL-Web/wrapper/tree/amdl/cloudflare) to Cloudflare Containers (a Workers paid plan); put the `API_KEY` you set there in **Wrapper Key**. In mainland China, give the Worker your own domain |
-
-- A wrapper-manager holds up to 10 accounts and picks the one for the song's country or region.
-- Whoever reaches the wrapper's port can use your account: don't expose a wrapper to the internet without a key.
-- The plugin's **Audio Quality** setting: **Hi-Res Lossless** (the default) plays each song at the best it has, up to
-  24-bit/192 kHz; **Lossless** keeps to 24-bit/48 kHz; **Dolby Atmos (Headphones)** and **Dolby Atmos (Speakers)** are
-  Apple's binaural and downmixed versions; **High Efficiency** is HE-AAC; **High Quality** is 256 kbps AAC, without a
-  wrapper. An older **Lossless Quality** setting of `lossless` carries over as **Lossless**.
-- **Song Cache** keeps played songs for faster replays; choose **Off** to disable it.
-- `amhelper` plays each song at its own sample rate. On macOS, **Match Hardware Sample Rate** (on by default) also
-  sets the output device to it, and puts it back on quitting.
+- **Full catalog & library**: Home recommendations, charts, stations, search, recently added, library albums and
+  playlists, favorites, library management, playlist creation/editing/reordering, uploaded tracks, and word-by-word
+  lyrics with translations.
+- **Zero-setup native lossless**: runs Apple Music decryption natively via
+  [native-lite](https://github.com/AMDL-Web/native-lite) with no VM or Docker; starts on demand in a second or two and
+  shuts down after 5 idle minutes.
+- **Native sample-rate playback**: shares the pure-Go [amcore-go](https://github.com/AMDL-Web/amcore-go) playback core
+  with [Ringo](https://github.com/LYJW131/ringo). `amhelper` outputs audio directly, bypassing MyGo Music's fixed 48 kHz
+  resampling (with macOS **Match Hardware Sample Rate** enabled by default and restored on quit).
+- **Playback polish**: **Sound Check** using Apple's track/album loudness data, a **Song Cache** (2 GB default) for
+  instant replays, and accurate **Use Listening History** reporting (optional in plugin settings).
 
 <a id="ringo"></a>
 
 ## Compared with Ringo
 
-[Ringo](https://github.com/LYJW131/ringo) is another project by the same author: a standalone Apple Music client
-forked from MyGo Music, with this plugin's Apple Music code rewritten in Go and built into it.
-
-The underlying playback stack is now largely unified: both ask Apple for the same things, and share decryption, direct
-playback, Sound Check, listening history, and local/remote wrapper management through
-[amcore-go](https://github.com/AMDL-Web/amcore-go) and [native-lite](https://github.com/AMDL-Web/native-lite). The real
-difference is the UI layer: the plugin can only hand MyGo Music data through its plugin interface, while Ringo can
-change the app itself.
+[Ringo](https://github.com/LYJW131/ringo) is a standalone Apple Music desktop client by the same author, sharing the
+same `amcore-go` + `native-lite` playback and decryption stack. Playback capabilities, audio tiers, word-by-word lyrics,
+playlist editing, and built-in lossless are now aligned; the real difference is the UI layer (the plugin only hands MyGo
+Music data, whereas Ringo controls the app itself).
 
 ### Differences (left: MyGo Music + plugin, right: Ringo)
 
-Both share the same playback engine, lossless tiers, word-by-word lyrics, playlist editing and built-in native wrapper,
-so only the differences are listed below: visual ones sit beside their screenshots, and the rest follow in a short
-table.
+Only the differences are listed below: visual ones sit beside their screenshots, and the rest follow in a short table.
 
 - **Home & sidebar**: Ringo uses Apple Music's 3:4 editorial cards and large banners, adds Pinned items in the sidebar
   (pin, unpin, drag to reorder), shows the playing audio quality in the player bar, and lays out the interface in Apple
@@ -222,32 +137,70 @@ Others come from what a plugin is:
 - **The helper needs allowing**: `amhelper` is a program of its own, which you allow the plugin to start in Plugins >
   Apple Music. On a platform without `amhelper`, nothing plays.
 
+<a id="lossless"></a>
+
+## Other sign-in options & remote wrapper
+
+### Audio quality tiers
+
+**Audio Quality** in plugin settings supports **Hi-Res Lossless** (default, up to 24-bit/192 kHz ALAC), **Lossless** (up
+to 24-bit/48 kHz ALAC), **Dolby Atmos (Headphones / Speakers)**, **High Efficiency** (HE-AAC), and **High Quality**
+(256 kbps AAC, no wrapper needed), falling back to AAC whenever a tier or wrapper isn't available.
+
+<a id="media-user-token"></a>
+
+### Web sign-in & media-user-token
+
+If you only want 256 kbps AAC, or your platform lacks a built-in wrapper, set **Sign-in Source** to **Apple Music web
+sign-in**. For accounts using passkeys or security keys, paste a browser token instead:
+
+1. On [music.apple.com](https://music.apple.com) (signed in), open developer tools (F12) and copy `media-user-token`
+   under Application (Storage) > Cookies > `https://music.apple.com`.
+2. Paste it into **Plugins > Apple Music > Media User Token** (a full Cookie header also works). Filling it signs in and
+   clearing it signs out; it is ignored when using the built-in local wrapper.
+
+<a id="wrapper-account"></a>
+
+### Remote wrapper (optional)
+
+To host multiple accounts on a server or get lossless on platforms without a built-in wrapper (Intel Mac, Windows arm64,
+Linux arm64):
+
+1. Deploy `wrapper-manager` (see below) and sign in to your Apple Music account.
+2. Under **Plugins > Apple Music**, set **Sign-in Source** to **Wrapper (lossless)** and enter **Wrapper Address** (and
+   **Wrapper Key** if required).
+3. Set **Wrapper Account** to the account's Apple ID or instance ID (never a region; empty uses the first ready account).
+   If **Media User Token** is also filled, that token is used as the account while the remote wrapper only decrypts.
+
+| You have                                                           | Run                                                                                                                                                                                                  |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [AMDL](https://github.com/AMDL-Web/apple-music-downloader) already | Reuse AMDL's wrapper (address is in AMDL settings)                                                                                                                                                   |
+| Linux x86_64 machine or server                                     | [wrapper-manager](https://github.com/AMDL-Web/wrapper/tree/amdl/manager) natively or in Docker (default port 8080)                                                                                   |
+| macOS, Windows, Linux arm64, Synology…                             | wrapper-manager's [QEMU variant](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu) (requires hardware virtualization)                               |
+| Cloudflare                                                         | [One-click deploy](https://github.com/AMDL-Web/wrapper/tree/amdl/cloudflare) to Cloudflare Containers (Workers paid plan); put `API_KEY` in **Wrapper Key** (custom domain needed in mainland China) |
+
+> One `wrapper-manager` holds up to 10 accounts and matches songs by region; never expose an unauthenticated wrapper to
+> the public internet.
+
 ## Keeping up with MyGo Music
 
-When MyGo Music releases, an automated check looks at what the release means for this plugin: Claude reads the
-upstream changes, runs tests, and posts its verdict (nothing to do, optional, needed, or broken) on the
-[tracking issue](https://github.com/LYJW131/mygo-music-apple-music/issues/2). It also looks for anything in
-[What the plugin can't do](#limits) that the release's plugin interface now gives, and makes that feature, in a draft
-pull request apart from any fix, with this list changed to match. What needs changing is followed up in a new plugin
-release, which MyGo offers you as an update.
+When MyGo Music releases, an automated workflow reviews upstream changes, runs tests, posts its verdict on the
+[tracking issue](https://github.com/LYJW131/mygo-music-apple-music/issues/2), and checks [What the plugin can't
+do](#limits) to propose newly unlocked features.
 
 ## Privacy
 
-- The media-user-token is kept **unencrypted** in the plugin's data and only sent to Apple. Signing out forgets it on
-  this machine only. One given in the settings is kept unencrypted in the plugin's settings too, and one from the
-  wrapper, which `amhelper` fetches, in the plugin's data.
-- With **Use Listening History** on (the default), `amhelper` tells Apple
-  (`universal-activity-service.itunes.apple.com`) what played, at the real pause, seek and end positions, with the
-  album or playlist the plugin guessed it played from, as the web player does.
-- The wrapper key is kept in the plugin's settings and only sent to the wrapper address set. `amhelper` listens on this
-  machine only, under a random path, and keeps the keys, stream information and songs played in the plugin's data
-  (up to 2 GB of songs, least recently played dropped first), and the last 20 songs you uploaded that played.
+- `media-user-token` is stored unencrypted locally in the plugin's data/settings and sent only to Apple; signing out
+  clears it locally.
+- With **Use Listening History** enabled (default), `amhelper` reports real playback positions to Apple just like the
+  web player.
+- `amhelper` listens only on loopback under a random path; it caches keys, track metadata, played songs (2 GB default),
+  and the last 20 played uploads locally. Wrapper keys are sent only to your configured wrapper address.
 
 ## License
 
-[AGPL-3.0](LICENSE). Playback and lossless share [amcore-go](https://github.com/AMDL-Web/amcore-go) and
-[native-lite](https://github.com/AMDL-Web/native-lite), and build on
+[AGPL-3.0](LICENSE). Shares [amcore-go](https://github.com/AMDL-Web/amcore-go) and
+[native-lite](https://github.com/AMDL-Web/native-lite), building on
 [apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader),
-[wrapper](https://github.com/WorldObservationLog/wrapper) and [Temari](https://github.com/WorldObservationLog/Temari).
-For personal listening with an Apple Music subscription; not affiliated with Apple. It uses the music.apple.com web
-player's API and may stop working when that changes.
+[wrapper](https://github.com/WorldObservationLog/wrapper), and [Temari](https://github.com/WorldObservationLog/Temari).
+For personal listening with an Apple Music subscription; not affiliated with Apple.

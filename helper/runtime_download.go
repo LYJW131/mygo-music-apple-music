@@ -21,9 +21,9 @@ import (
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags
-// "-X main.runtimeReleaseTag=v0.4.2" so prereleases and releases download the
+// "-X main.runtimeReleaseTag=v0.4.3" so prereleases and releases download the
 // matching native-runtime archive.
-var runtimeReleaseTag = "v0.4.2"
+var runtimeReleaseTag = "v0.4.3"
 
 type runtimeDownloadProgress struct {
 	Stage       string // "downloading" | "verifying" | "extracting"

@@ -61,16 +61,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_LITE_REPO: ${{ vars.NATIVE_LITE_REPO || 'AMDL-Web/native-lite' }}
-          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || '' }}
+          # Always pin an explicit, real-machine-verified runtime-* tag here rather
+          # than pulling latest dynamically so an upstream regression cannot silently
+          # break plugin releases.
+          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-ea6afb51cae5' }}
         run: |
           set -euo pipefail
           test -z "$(git ls-files '*.so')"
           TAG="$NATIVE_LITE_TAG"
           if [ -z "$TAG" ]; then
-            TAG=$(gh release list -R "$NATIVE_LITE_REPO" --exclude-drafts --exclude-pre-releases --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("runtime-"))][0].tagName')
-          fi
-          if [ -z "$TAG" ]; then
-            echo "::error::no published runtime-* release found in $NATIVE_LITE_REPO"
+            echo "::error::NATIVE_LITE_TAG must be pinned to a verified runtime-* release"
             exit 1
           fi
           echo "Using $NATIVE_LITE_REPO release $TAG"

@@ -123,81 +123,53 @@ playback, Sound Check, listening history, and local/remote wrapper management th
 difference is the UI layer: the plugin can only hand MyGo Music data through its plugin interface, while Ringo can
 change the app itself.
 
-### Visual differences (left: MyGo Music + plugin, right: Ringo)
+### Differences (left: MyGo Music + plugin, right: Ringo)
 
-**Home & sidebar** (Apple Music 3:4 editorial cards, Pinned items, quality badge in the player bar)
+Both share the same playback engine, lossless tiers, word-by-word lyrics, playlist editing and built-in native wrapper,
+so only the differences are listed below: visual ones sit beside their screenshots, and the rest follow in a short
+table.
 
-![Home & sidebar comparison: left MyGo Music + plugin, right Ringo](docs/compare/home.jpg)
+- **Home & sidebar**: Ringo uses Apple Music's 3:4 editorial cards and large banners, adds Pinned items in the sidebar
+  (pin, unpin, drag to reorder), shows the playing audio quality in the player bar, and lays out the interface in Apple
+  Music's wording. The plugin only supplies data, leaving layout, player bar and copy to MyGo Music.
 
-**Album page** (cover-tinted background, editorial notes, quality badges, library state, and related sections)
+  ![Home & sidebar comparison: left MyGo Music + plugin, right Ringo](docs/compare/home.jpg)
 
-![Album page comparison: left MyGo Music + plugin, right Ringo](docs/compare/album.jpg)
+- **Search**: Ringo groups results into Top Results, Artists, Albums and other sections on one page; the plugin is
+  limited to MyGo Music's per-type search tabs.
 
-**Artist page** (full-bleed hero header, bio, and Apple Music-style Top Songs)
+  ![Search comparison: left MyGo Music + plugin, right Ringo](docs/compare/search.jpg)
 
-![Artist page comparison: left MyGo Music + plugin, right Ringo](docs/compare/artist.jpg)
+- **Artist page**: Ringo shows a full-bleed hero header, artist bio (`i`), Latest Release and Apple Music's multi-column
+  Top Songs; the plugin shows a round avatar over a flat track list.
 
-**Library** (sorting, favorites filter, in-page search, and sidebar Pinned items)
+  ![Artist page comparison: left MyGo Music + plugin, right Ringo](docs/compare/artist.jpg)
 
-![Library comparison: left MyGo Music + plugin, right Ringo](docs/compare/library.jpg)
+- **Album page**: Ringo adds cover-tinted backdrop gradients, audio quality badges (such as Hi-Res Lossless), copyright
+  and clickable record label pages, plus More By / Other Versions shelves below; the plugin has a plain header without
+  badges, label pages or related shelves.
 
-Each row below is one feature. ✅ is there, ❌ isn't, and "Partly" says what's short. The last column is why the
-plugin lacks it, by the name of the entry under [What the plugin can't do](#limits).
+  ![Album page comparison: left MyGo Music + plugin, right Ringo](docs/compare/album.jpg)
 
-**Playing and quality**
+- **Library**: Ringo supports sorting (Title / Recently Added, ascending / descending), a Favorites-only filter and
+  in-page search; the plugin's library pages show a flat grid.
 
-| Feature                                       | MyGo Music + this plugin                               | Ringo                                                  | Why the plugin lacks it |
-| --------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------ | ----------------------- |
-| 256 kbps AAC                                  | ✅                                                     | ✅                                                     |                         |
-| Lossless and Hi-Res Lossless (with a wrapper) | ✅ two levels, chosen in the plugin's settings         | ✅ two levels                                          |                         |
-| High Efficiency (HE-AAC, 64 kbps)             | ✅                                                     | ✅                                                     |                         |
-| Dolby Atmos for headphones or speakers        | ✅                                                     | ✅                                                     |                         |
-| Songs you uploaded                            | ✅                                                     | ✅                                                     |                         |
-| Sound Check                                   | ✅                                                     | ✅                                                     |                         |
-| The quality playing, in the player bar        | ❌                                                     | ✅                                                     | Showing the quality     |
-| Output at the song's own sample rate          | ✅ and on macOS the output device can be set to it too | ✅ and on macOS the output device can be set to it too |                         |
-| Autoplay (similar songs once the queue ends)  | ❌                                                     | ✅                                                     | Autoplay                |
+  ![Library comparison: left MyGo Music + plugin, right Ringo](docs/compare/library.jpg)
 
-**Listening history** (with Use Listening History on)
+- **Accounts & settings**: Ringo keeps multiple accounts across regions and switches between them with one click; the
+  plugin signs in to one account at a time, and switching remote wrapper accounts means typing an Apple ID in settings.
 
-| Feature                                      | MyGo Music + this plugin                  | Ringo                   | Why the plugin lacks it |
-| -------------------------------------------- | ----------------------------------------- | ----------------------- | ----------------------- |
-| A song starting                              | ✅                                        | ✅                      |                         |
-| Pausing, resuming, seeking, ending, quitting | ✅ at the real position                   | ✅ at the real position |                         |
-| The album or playlist a song plays from      | Partly: guessed from the page last opened | ✅                      | Where a song plays from |
+  ![Accounts & settings comparison: left MyGo Music + plugin, right Ringo](docs/compare/accounts.jpg)
 
-**Pages**
+**Other differences not shown above** (last column names an entry under [What the plugin can't do](#limits)):
 
-| Feature                                                    | MyGo Music + this plugin | Ringo | Why the plugin lacks it    |
-| ---------------------------------------------------------- | ------------------------ | ----- | -------------------------- |
-| Home, charts, albums, artists, playlists, stations, search | ✅                       | ✅    |                            |
-| Layouts such as 3:4 cards and large pictures               | ❌                       | ✅    | Layouts and motion artwork |
-| Motion artwork                                             | ❌                       | ✅    | Layouts and motion artwork |
-| An album's sections below it, record label pages           | ❌                       | ✅    | Layouts and motion artwork |
-
-**Library**
-
-| Feature                                                                        | MyGo Music + this plugin        | Ringo | Why the plugin lacks it               |
-| ------------------------------------------------------------------------------ | ------------------------------- | ----- | ------------------------------------- |
-| Favorite Songs, albums, playlists, recently added                              | ✅                              | ✅    |                                       |
-| Creating, renaming and deleting playlists                                      | ✅                              | ✅    |                                       |
-| Adding songs to a playlist, removing and reordering them                       | ✅                              | ✅    |                                       |
-| Adding albums and playlists to the library, and removing them                  | ✅                              | ✅    |                                       |
-| Adding one song to the library                                                 | Partly: added as it's favorited | ✅    | What's in the library                 |
-| Whether each song is in the library                                            | ❌                              | ✅    | What's in the library                 |
-| Sorting and finding albums and songs                                           | ❌                              | ✅    | It hands over data, and draws nothing |
-| Pinned items: shown in the sidebar, pinned, unpinned and reordered by dragging | ❌                              | ✅    | It hands over data, and draws nothing |
-
-**Accounts, lyrics, interface**
-
-| Feature                                                               | MyGo Music + this plugin                                              | Ringo                                        | Why the plugin lacks it               |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------- |
-| Signing in on the web, with a token, or as a remote wrapper's account | ✅                                                                    | ✅                                           |                                       |
-| The built-in local wrapper (native, no VM)                            | ✅ macOS Apple silicon / Win x64 / Linux x64                          | ✅ macOS Apple silicon / Win x64 / Linux x64 |                                       |
-| Several accounts                                                      | Partly: one at a time, a remote wrapper account typed in the settings | ✅ switched with a click                     | Settings have no lists                |
-| Lyrics word by word, translations                                     | ✅                                                                    | ✅                                           |                                       |
-| Lyrics without any timing                                             | Partly: shown, but staying on the last line                           | ✅ readable from the top                     | Lyrics                                |
-| Interface and wording                                                 | MyGo Music's own                                                      | Laid out as Apple Music's, in its words      | It hands over data, and draws nothing |
+| Difference                                                           | MyGo Music + this plugin                    | Ringo                    | Why the plugin lacks it    |
+| -------------------------------------------------------------------- | ------------------------------------------- | ------------------------ | -------------------------- |
+| Autoplay (similar songs once the queue ends)                         | ❌                                          | ✅                       | Autoplay                   |
+| Motion artwork (Home cards, album & artist headers, Now Playing)     | ❌                                          | ✅                       | Layouts and motion artwork |
+| Listening history origin (which album or playlist a song plays from) | Partly: guessed from the page last opened   | ✅                       | Where a song plays from    |
+| Per-song library status & adding one song to the library             | Partly: not shown; favoriting adds it       | ✅                       | What's in the library      |
+| Lyrics without any timing                                            | Partly: shown, but staying on the last line | ✅ readable from the top | Lyrics                     |
 
 <a id="limits"></a>
 

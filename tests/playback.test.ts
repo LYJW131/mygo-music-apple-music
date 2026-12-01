@@ -1,19 +1,190 @@
-// Playing a song as AAC, against a stand-in for Apple and for amhelper: the
-// song is handed over to amhelper with its key and length, and the app is
-// given an address that names the song only. Nothing leaves this process.
+// Remote playback hooks (`remotePlay`, `remotePause`, `remoteResume`,
+// `remoteSeek`, `remoteVolume`, `remoteState`, `remoteDevices`, `remoteUse`)
+// against a mock `amhelper --remote` JSONL process and mock Apple endpoints.
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 const storage = new Map<string, unknown>();
+const settings: Record<string, string> = { audioQuality: "high" };
 const jwt = `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`;
 storage.set("devToken", jwt);
 storage.set("mediaUserToken", "user");
-let spawned: string[] = [];
+storage.set("storefront", "us");
+
+interface RecordedRpc {
+  method: string;
+  params: Record<string, any>;
+}
+
+const rpcs: RecordedRpc[] = [];
+const spawned: { cmd: string; args: string[] }[] = [];
+let pushEvent: ((ev: unknown) => void) | null = null;
+let playResponder:
+  | ((
+      params: Record<string, any>,
+    ) => { ok: true; result: unknown } | { ok: false; error: { code?: string; message: string } })
+  | null = null;
+let helperState: Record<string, any> = {
+  playing: false,
+  trackId: "",
+  position: 0,
+  duration: 0,
+  volume: 100,
+  device: "default",
+  ended: false,
+};
+
+function createMockProcess(): HostProcess {
+  const queue: string[] = [];
+  const waiters: ((line: string | null) => void)[] = [];
+  const send = (obj: unknown) => {
+    const line = JSON.stringify(obj);
+    const w = waiters.shift();
+    if (w) w(line);
+    else queue.push(line);
+  };
+  pushEvent = send;
+
+  return {
+    pid: 42,
+    write: (text) => {
+      for (const raw of text.split("\n")) {
+        if (!raw.trim()) continue;
+        const req = JSON.parse(raw) as { id: number; method: string; params: Record<string, any> };
+        rpcs.push({ method: req.method, params: req.params });
+        switch (req.method) {
+          case "hello":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                version: "2",
+                platform: "darwin",
+                arch: "arm64",
+                localWrapperSupported: true,
+                httpPort: 50001,
+                httpSecret: "sec",
+              },
+            });
+            break;
+          case "configure":
+            send({ id: req.id, ok: true, result: { ok: true } });
+            break;
+          case "widevineChallenge":
+            send({ id: req.id, ok: true, result: { sessionId: "wv-1", challenge: "Y2hhbGxlbmdl" } });
+            break;
+          case "widevineKeys":
+            send({ id: req.id, ok: true, result: { keyHex: "aa".repeat(16) } });
+            break;
+          case "play": {
+            if (playResponder) {
+              const r = playResponder(req.params);
+              send({ id: req.id, ...r });
+              break;
+            }
+            const prevTrackId = helperState.trackId || undefined;
+            const prevPosition = helperState.position || 0;
+            const wasPlaying = !!helperState.playing;
+            helperState = {
+              playing: true,
+              trackId: req.params.trackId,
+              position: req.params.position ?? 0,
+              duration: req.params.duration ?? 200_000,
+              volume: helperState.volume,
+              device: "default",
+              ended: false,
+            };
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                trackId: req.params.trackId,
+                position: helperState.position,
+                duration: helperState.duration,
+                prevTrackId,
+                prevPosition,
+                wasPlaying,
+                format: { codec: req.params.kind === "alac" ? "alac" : "aac", sampleRate: 48000, bitDepth: 24 },
+              },
+            });
+            break;
+          }
+          case "prefetch":
+            send({ id: req.id, ok: true, result: { ok: true } });
+            break;
+          case "pause": {
+            const wasPlaying = !!helperState.playing;
+            helperState.playing = false;
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                trackId: helperState.trackId,
+                position: helperState.position,
+                duration: helperState.duration,
+                wasPlaying,
+              },
+            });
+            break;
+          }
+          case "resume":
+            helperState.playing = true;
+            send({
+              id: req.id,
+              ok: true,
+              result: { trackId: helperState.trackId, position: helperState.position, duration: helperState.duration },
+            });
+            break;
+          case "seek": {
+            const from = helperState.position;
+            helperState.position = req.params.position;
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                trackId: helperState.trackId,
+                from,
+                position: helperState.position,
+                duration: helperState.duration,
+                playing: helperState.playing,
+              },
+            });
+            break;
+          }
+          case "volume":
+            helperState.volume = req.params.percent;
+            send({ id: req.id, ok: true, result: { volume: helperState.volume } });
+            break;
+          case "state":
+            send({ id: req.id, ok: true, result: { ...helperState } });
+            break;
+          case "devices":
+            send({
+              id: req.id,
+              ok: true,
+              result: { devices: [{ id: "default", name: "System Audio Output", active: true }] },
+            });
+            break;
+          case "useDevice":
+            send({ id: req.id, ok: true, result: { ok: true } });
+            break;
+          default:
+            send({ id: req.id, ok: true, result: { ok: true } });
+        }
+      }
+    },
+    closeStdin: () => {},
+    readLine: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise((r) => waiters.push(r))),
+    wait: () => new Promise<number>(() => {}),
+    kill: () => {},
+    errorOutput: () => "",
+  };
+}
 
 (globalThis as { host?: Host }).host = {
-  platform: "linux",
-  arch: "x64",
+  platform: "darwin",
+  arch: "arm64",
   dir: "/plugin",
   dataDir: "/data",
   storage: {
@@ -21,25 +192,14 @@ let spawned: string[] = [];
     set: (k, v) => void storage.set(k, structuredClone(v)),
     remove: (k) => void storage.delete(k),
   },
-  setting: () => "",
+  setting: (k) => settings[k] ?? "",
   t: (text) => text,
   language: () => "en",
   removeDataDir: () => {},
   openURL: () => {},
-  // amhelper, which says where it listens and then waits.
-  spawn: (program) => {
-    spawned.push(program);
-    let said = false;
-    return {
-      pid: 1,
-      write: () => {},
-      closeStdin: () => {},
-      readLine: () =>
-        said ? new Promise<null>(() => {}) : ((said = true), Promise.resolve('{"port":1,"secret":"s"}')),
-      wait: () => new Promise<number>(() => {}),
-      kill: () => {},
-      errorOutput: () => "",
-    };
+  spawn: (cmd, args) => {
+    spawned.push({ cmd, args });
+    return createMockProcess();
   },
 };
 
@@ -53,106 +213,137 @@ const playlist = [
   "#EXTINF:9.98458,",
   "#EXT-X-BYTERANGE:342504@1006",
   "mzaf_1.rmhq.aac.wa.mp4",
-  "#EXTINF:3.5,",
-  "#EXT-X-BYTERANGE:1000@343510",
-  "mzaf_1.rmhq.aac.wa.mp4",
 ].join("\n");
-
 const UPLOAD = "https://store-033.blobstore.apple.com/x/song.m4a?sig=2";
-const asked: { url: string; body?: unknown }[] = [];
-let helperAnswer = () => new Response('{"ok":true}');
+const activitySent: Record<string, any>[] = [];
+
 mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
   const url = String(input);
-  asked.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-  if (url.startsWith("http://127.0.0.1:1/s/aac/")) return helperAnswer();
-  if (url === "http://127.0.0.1:1/s/upload/i.mine") return Response.json({ size: 4321 });
-  if (url.includes("webPlayback") && (JSON.parse(String(init?.body)) as { isLibrary?: boolean }).isLibrary) {
-    // An upload: the file as uploaded, and the one iTunes made of it, encrypted.
+  if (url === "https://universal-activity-service.itunes.apple.com/play") {
+    const parsed = JSON.parse(String(init?.body)) as { data: Record<string, any>[] };
+    activitySent.push(...parsed.data);
+    return Response.json({});
+  }
+  if (url.includes("/v1/catalog/us/songs/")) {
+    const id = url.match(/\/songs\/(\d+)/)![1];
     return Response.json({
-      songList: [
+      data: [
         {
-          assets: [
-            { URL: "https://store-033.blobstore.apple.com/x/song.m4p?sig=1", metadata: { fileExtension: "m4p" } },
-            { URL: UPLOAD, metadata: { fileExtension: "m4a" } },
-          ],
+          id,
+          type: "songs",
+          attributes: {
+            durationInMillis: 210_000,
+            audioTraits: ["lossless", "hi-res-lossless"],
+            extendedAssetUrls: { enhancedHls: `https://aod.itunes.apple.com/${id}.m3u8` },
+          },
         },
       ],
+    });
+  }
+  if (url.includes("webPlayback") && (JSON.parse(String(init?.body)) as { isLibrary?: boolean }).isLibrary) {
+    return Response.json({
+      songList: [{ assets: [{ URL: UPLOAD, metadata: { fileExtension: "m4a" } }] }],
     });
   }
   if (url.includes("webPlayback")) {
     return Response.json({ songList: [{ assets: [{ flavor: "28:ctrp256", URL: PLAYLIST }] }] });
   }
   if (url === PLAYLIST) return new Response(playlist);
+  if (url.includes("acquireWebPlaybackLicense")) {
+    return Response.json({ license: "bGljZW5zZQ==" });
+  }
   throw new Error(`unexpected fetch ${url}`);
 });
 
-// The plugin reads what it kept once, as it starts.
 storage.set("resolved", {
   "100": { m: MEDIA, k: "00".repeat(16), s: 200.5 },
-  "101": { m: MEDIA, k: "11".repeat(16) },
-  "102": { m: MEDIA, k: "22".repeat(16), s: 100 },
-  "103": { m: MEDIA + "?old", k: "33".repeat(16), s: 100 },
+  "101": { m: MEDIA, k: "11".repeat(16), s: 180 },
 });
 
-const { stream } = await import("../src/playback.ts");
+const { remotePlay, remotePause, remoteResume, remoteSeek, remoteVolume, remoteState, remoteDevices, remoteUse } =
+  await import("../src/remote.ts");
 
-test("a song kept with its length is handed over to amhelper, and the app given its address", async () => {
-  asked.length = 0;
-  const s = await stream({ id: "100", quality: "high" });
-  assert.deepEqual(s, { url: "http://127.0.0.1:1/s/aac/100.m4a", type: "m4a", quality: "high", bitRate: 256000 });
-  assert.deepEqual(asked, [
-    { url: "http://127.0.0.1:1/s/aac/100", body: { media: MEDIA, key: "00".repeat(16), seconds: 200.5 } },
-  ]);
-  assert.ok(!s.url.includes("00".repeat(16)), "the key is in the address");
-  assert.deepEqual(spawned, ["bin/amhelper"]);
+const flushAsync = async () => {
+  for (let i = 0; i < 15; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("remotePlay spawns bin/amhelper --remote, sends resolution to it, and prefetches ids[start+1]", async () => {
+  rpcs.length = 0;
+  activitySent.length = 0;
+  settings.audioQuality = "high";
+
+  await remotePlay({ ids: ["200", "101"], start: 0, position: 5000 });
+  await flushAsync();
+
+  assert.deepEqual(spawned, [{ cmd: "bin/amhelper", args: ["--remote"] }]);
+  assert.ok(rpcs.some((r) => r.method === "hello"));
+  assert.ok(rpcs.some((r) => r.method === "configure"));
+
+  const playCall = rpcs.find((r) => r.method === "play")!;
+  assert.equal(playCall.params.trackId, "200");
+  assert.equal(playCall.params.kind, "catalog");
+  assert.equal(playCall.params.quality, "high");
+  assert.equal(playCall.params.position, 5000);
+
+  const prefetchCall = rpcs.find((r) => r.method === "prefetch")!;
+  assert.equal(prefetchCall.params.trackId, "101");
+  assert.equal(prefetchCall.params.kind, "catalog");
+
+  const st = await remoteState();
+  assert.equal(st?.playing, true);
+  assert.equal(st?.trackId, "200");
 });
 
-test("a song kept without its length has its playlist read again, and keeps its key", async () => {
-  asked.length = 0;
-  await stream({ id: "101", quality: "high" });
-  assert.deepEqual(
-    asked.map((a) => a.url.replace(/\?.*/, "")),
-    ["https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback", PLAYLIST, "http://127.0.0.1:1/s/aac/101"],
-    "a license was asked for",
-  );
-  assert.deepEqual(asked[2].body, { media: MEDIA, key: "11".repeat(16), seconds: 13.48458 });
-  assert.deepEqual((storage.get("resolved") as Record<string, unknown>)["101"], {
-    m: MEDIA,
-    k: "11".repeat(16),
-    s: 13.48458,
+test("pause, resume, seek, volume, devices, useDevice, and natural ended push event", async () => {
+  rpcs.length = 0;
+  activitySent.length = 0;
+
+  helperState.position = 30_400;
+  await remotePause();
+  await flushAsync();
+  assert.equal(activitySent.length, 0);
+
+  await remoteResume();
+  await flushAsync();
+  assert.equal(activitySent.length, 0);
+
+  helperState.position = 45_200;
+  await remoteSeek({ position: 90_800 });
+  await flushAsync();
+  assert.equal(activitySent.length, 0);
+
+  await remoteVolume({ percent: 72 });
+  assert.equal(helperState.volume, 72);
+
+  const devs = await remoteDevices();
+  assert.deepEqual(devs, [{ id: "default", name: "System Audio Output", active: true }]);
+  await remoteUse({ deviceId: "default" });
+
+  // Natural track EOF pushed asynchronously by amhelper -> remoteState() returns null; the helper reports it.
+  pushEvent!({ event: "ended", trackId: "200", position: 9985, duration: 9985 });
+  await flushAsync();
+  assert.equal(await remoteState(), null);
+  assert.equal(activitySent.length, 0);
+});
+
+test("lossless resolution is one helper play call, and upload tracks send kind=upload", async () => {
+  rpcs.length = 0;
+  settings.audioQuality = "hires";
+
+  playResponder = (params) => ({
+    ok: true,
+    result: { trackId: params.trackId, position: 0, duration: 200_500 },
   });
-});
 
-test("amhelper failing on a song is an error, not a song asked for afresh or played through ffmpeg", async () => {
-  helperAnswer = () => Response.json({ code: "failed", message: "boom" }, { status: 502 });
-  spawned = [];
-  asked.length = 0;
-  await assert.rejects(stream({ id: "102", quality: "high" }), /amhelper: boom/);
-  assert.deepEqual(spawned, [], "a program was started");
-  assert.equal(asked.length, 1, "the song was asked for afresh");
-  helperAnswer = () => new Response('{"ok":true}');
-});
+  await remotePlay({ ids: ["100"], start: 0, position: 0 });
+  const plays = rpcs.filter((r) => r.method === "play");
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0].params.kind, "catalog");
+  assert.equal(plays[0].params.quality, "hires");
 
-test("a kept song whose file Apple no longer has is asked for afresh", async () => {
-  helperAnswer = () => Response.json({ code: "media", message: "media: HTTP 404" }, { status: 502 });
-  asked.length = 0;
-  // The stand-in has no license server: the request for one ends it.
-  await assert.rejects(stream({ id: "103", quality: "high" }), /unexpected fetch .*acquireWebPlaybackLicense/);
-  assert.ok(asked.some((a) => a.url.includes("webPlayback")));
-  assert.equal((storage.get("resolved") as Record<string, unknown>)["103"], undefined);
-  helperAnswer = () => new Response('{"ok":true}');
-});
-
-test("a song the listener uploaded is asked for by its library ID, and its unencrypted file handed to amhelper", async () => {
-  asked.length = 0;
-  const s = await stream({ id: "i.mine", quality: "lossless" });
-  assert.deepEqual(s, {
-    url: "http://127.0.0.1:1/s/upload/i.mine.m4a",
-    type: "m4a",
-    quality: "high",
-    bitRate: 256000,
-    size: 4321,
-  });
-  assert.deepEqual(asked[0].body, { universalLibraryId: "i.mine", isLibrary: true, language: "en-US" });
-  assert.deepEqual(asked[1], { url: "http://127.0.0.1:1/s/upload/i.mine", body: { url: UPLOAD } });
+  playResponder = null;
+  rpcs.length = 0;
+  await remotePlay({ ids: ["i.mine"], start: 0, position: 0 });
+  const up = rpcs.find((r) => r.method === "play")!;
+  assert.equal(up.params.kind, "upload");
 });

@@ -225,7 +225,7 @@ func aacSong(tone [][]byte, packets int, encrypted bool) []byte {
 
 func defaultTestdata() string {
 	_, file, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "internal", "fairplay", "testdata")
+	return filepath.Join(filepath.Dir(file), "testdata")
 }
 
 // song is packets of sample, in 15-second fragments. Encrypted, it has

@@ -1,8 +1,6 @@
 // What Apple calls things, as the app calls them.
 
-import { noteDuration } from "./activity.ts";
 import { art, keptArt } from "./artwork.ts";
-import { noteAudio } from "./lossless.ts";
 import type { Resource } from "./types/apple.ts";
 import type { Album, Artist, Playlist, Station, Track } from "./types/music.ts";
 import { isCatalogID, isLibrarySong } from "./util.ts";
@@ -64,8 +62,6 @@ export function toTrack(item: Resource): Track {
   const a = item.attributes ?? {};
   const id = songID(item);
   const own = uploaded(item);
-  if (item.type === "songs") noteAudio(id, a);
-  noteDuration(id, a.durationInMillis);
   const artistName = a.artistName ?? "";
   const artists = [{ id: artistIdOf(item) || artistOf("songs", id, artistName).id, name: artistName }];
   return {

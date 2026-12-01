@@ -19,8 +19,109 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  release:
+  build-native-windows:
     needs: ci
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AMDL-Web/wrapper
+          ref: ${{ vars.WRAPPER_REF || 'feat/vz-runner' }}
+          path: .deps/wrapper
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AMDL-Web/native-lite
+          ref: ${{ vars.NATIVE_LITE_REF || 'main' }}
+          path: .deps/native-lite
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make
+            python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-make
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+      - run: npm ci
+      - name: Build native-lite Windows x64 runtime
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          bash .deps/native-lite/windows/scripts/build-windows-amd64.sh "$(pwd)/.deps/win-build" "$(pwd)/.deps/win-runtime"
+      - name: Bundle Windows native plugin
+        shell: bash
+        env:
+          NATIVE_LITE_DIR: .deps/native-lite
+          NATIVE_RUNTIME_DIR: .deps/win-runtime
+          WRAPPER_ROOTFS_DIR: .deps/wrapper/rootfs/system/lib64
+          UCRT_BIN: C:/msys64/ucrt64/bin
+        run: |
+          node scripts/bundle-native.ts --platform windows-amd64
+          mkdir -p .deps/win-bundle
+          cp -r dist/plugin/native-runtime .deps/win-bundle/native-runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-bundle
+          path: .deps/win-bundle
+          retention-days: 1
+
+  build-native-macos:
+    needs: ci
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AMDL-Web/native-lite
+          ref: ${{ vars.NATIVE_LITE_REF || 'main' }}
+          path: .deps/native-lite
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+      - run: npm ci
+      - name: Build and bundle macOS arm64 native plugin
+        env:
+          NATIVE_LITE_DIR: .deps/native-lite
+          NATIVE_RUNTIME_SRC: download
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.so')"
+          node scripts/bundle-native.ts --platform darwin-arm64
+          mkdir -p .deps/darwin-bundle
+          cp -R dist/plugin/native-runtime .deps/darwin-bundle/native-runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-native-bundle
+          path: .deps/darwin-bundle
+          retention-days: 1
+
+  release:
+    needs: [ci, build-native-windows, build-native-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -52,9 +153,41 @@ jobs:
         with:
           go-version-file: helper/go.mod
           cache-dependency-path: helper/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-bundle
+          path: .deps/win-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-native-bundle
+          path: .deps/darwin-bundle
       - run: npm ci
-      - run: npm run check
+      - run: NATIVE_DARWIN_BUNDLE_DIR=.deps/darwin-bundle NATIVE_WINDOWS_BUNDLE_DIR=.deps/win-bundle npm run check
       - run: git diff --exit-code
+      - name: Bundle Linux x86_64 native wrapper runtime
+        env:
+          NATIVE_LITE_REPO: ${{ vars.NATIVE_LITE_REPO || 'AMDL-Web/native-lite' }}
+          NATIVE_LITE_REF: ${{ vars.NATIVE_LITE_REF || 'main' }}
+          NATIVE_LITE_DIST_LINUX_URL: ${{ vars.NATIVE_LITE_DIST_LINUX_URL }}
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.so')"
+          mkdir -p _deps
+          if [ -n "${NATIVE_LITE_DIST_LINUX_URL:-}" ]; then
+            mkdir -p _deps/native-dist
+            curl -fsSL "$NATIVE_LITE_DIST_LINUX_URL" | tar -xz -C _deps/native-dist
+            export NATIVE_DIST_DIR=$(find _deps/native-dist -maxdepth 2 -type f -name native-lite-server -printf '%h\n' | head -n1)
+            node scripts/bundle-native.ts --platform linux-amd64
+            NATIVE_LINUX_BUNDLE_DIR=dist/plugin node scripts/package.ts --only-linux-amd64
+          elif git clone --depth 1 --branch "$NATIVE_LITE_REF" "https://github.com/${NATIVE_LITE_REPO}.git" _deps/native-lite 2>/dev/null; then
+            export NATIVE_LITE_DIR="$PWD/_deps/native-lite"
+            export NATIVE_RUNTIME_SRC=download
+            node scripts/bundle-native.ts --platform linux-amd64
+            NATIVE_LINUX_BUNDLE_DIR=dist/plugin node scripts/package.ts --only-linux-amd64
+          else
+            echo "::notice::native-lite source/dist not published yet; shipping standard linux-amd64 plugin zip"
+          fi
+          rm -rf _deps
       - name: Check the zip
         working-directory: dist/release
         run: sha256sum --check ./*.sha256

@@ -12,16 +12,16 @@ external server required. Web sign-in (256 kbps AAC) and remote wrappers are als
 ## Install and use
 
 1. Click the badge above, and MyGo Music asks to install it; or paste `https://github.com/LYJW131/mygo-music-apple-music` in
-   Settings > Plugins > `+`.
+   Plugins > `+`, in the sidebar. In MyGo Music 0.1.25 and earlier, Plugins is in Settings, here and below.
 2. Choose **Apple Music** as the source.
-3. Allow Apple Music to start programs in Settings > Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
+3. Allow Apple Music to start programs in Plugins > Apple Music. The plugin's own `amhelper` decrypts songs
    on this machine and plays them itself, not through MyGo Music's player, so its 48 kHz output doesn't apply and
    there's no ffmpeg to install. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
 4. Sign in (recommended: built-in local wrapper for lossless):
    - Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
    - Click Sign In and enter your Apple ID, password, and two-factor verification code in the sign-in window.
-   - The built-in wrapper runs natively via `wrapper-manager` and [native-lite](https://github.com/AMDL-Web/native-lite)
-     with no VM or Docker; it starts on demand (in a second or two) and shuts down after 5 idle minutes.
+   - The built-in wrapper runs natively via [native-lite](https://github.com/AMDL-Web/native-lite) with no VM or
+     Docker; it starts on demand (in a second or two) and shuts down after 5 idle minutes.
 
 If you only need 256 kbps AAC, or are on a platform without a built-in wrapper, you can choose web sign-in instead or
 use one of the options below.
@@ -36,7 +36,7 @@ passkey or security key, sign in in your own browser and paste its token:
 
 1. On [music.apple.com](https://music.apple.com), signed in, open the developer tools (F12) and copy the value of
    `media-user-token` under Application (Storage) > Cookies > `https://music.apple.com`.
-2. Paste it in Settings > Plugins > Apple Music > **Media User Token**. The whole cookie header works too.
+2. Paste it in Plugins > Apple Music > **Media User Token**. The whole cookie header works too.
 
 That signs you in; emptying it signs you out. When the token runs out (usually after some months), copy and paste a new
 one.
@@ -73,9 +73,9 @@ uses the first ready account). The plugin asks the remote wrapper for that accou
 
 ### The built-in local wrapper (recommended, native)
 
-By default, lossless playback uses the bundled `wrapper-manager` and [native-lite](https://github.com/AMDL-Web/native-lite)
-running natively on macOS Apple silicon, Windows x64, and Linux x64—no VM, Docker, or separate server needed. The
-plugin's `amhelper` fetches key templates from it, decrypts audio locally as it streams, and plays directly:
+By default, lossless playback uses the bundled [native-lite](https://github.com/AMDL-Web/native-lite) running natively
+on macOS Apple silicon, Windows x64, and Linux x64—no VM, Docker, or separate server needed. The plugin's `amhelper`
+fetches key templates from it, decrypts audio locally as it streams, and plays directly:
 
 1. Choose **Wrapper (lossless)** as the **Sign-in Source** and leave **Wrapper Address** empty.
 2. Sign in with your Apple account and enter the two-factor verification code if asked.
@@ -89,8 +89,8 @@ If you want to host multiple accounts centrally on a server or use a platform wi
 
 1. Run a wrapper-manager (see below) and sign in to your Apple Music account in it (it needn't be the account in the
    app, but in a different country or region some songs and their keys may not be available).
-2. Choose **Wrapper (lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set **Wrapper Key** if the
-   wrapper checks one.
+2. In Plugins > Apple Music, choose **Wrapper (lossless)** as the **Sign-in Source**, set **Wrapper Address**, and set
+   **Wrapper Key** if the wrapper checks one.
 3. Choose a level in **Audio Quality**.
 
 | You have                                                           | Run                                                                                                                                                                                                                          |
@@ -232,8 +232,8 @@ Others come from what a plugin is:
   and Library Albums pages), not words like "Save" or "Like" on buttons and notices, and is asked for a page only as it's opened.
 - **Where it runs**: in MyGo Music's JavaScript runtime, 30 seconds a call at most, in at most 256 MB, without Node's
   APIs. Decrypting, fetching and playing songs is done in `amhelper`, which comes with the plugin.
-- **The helper needs allowing**: `amhelper` is a program of its own, which you allow the plugin to start in its
-  settings. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
+- **The helper needs allowing**: `amhelper` is a program of its own, which you allow the plugin to start in Plugins >
+  Apple Music. On a platform it doesn't come for, such as Windows on arm64, nothing plays.
 
 ## Keeping up with MyGo Music
 

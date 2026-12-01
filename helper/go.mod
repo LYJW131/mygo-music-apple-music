@@ -7,7 +7,7 @@ require (
 	github.com/AMDL-Web/amcore-go/activity v0.1.0
 	github.com/AMDL-Web/amcore-go/playback v0.1.0
 	github.com/AMDL-Web/amcore-go/player v0.1.0
-	github.com/AMDL-Web/amcore-go/wrapperhost v0.1.0
+	github.com/AMDL-Web/amcore-go/wrapperhost v0.2.0
 	github.com/Eyevinn/mp4ff v0.62.0
 	github.com/egoist/mygo v0.10.1-0.20261130220712-7c8e09fb20ab
 )

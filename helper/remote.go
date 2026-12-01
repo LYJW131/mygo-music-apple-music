@@ -29,6 +29,11 @@ const (
 	wvSessionTTL          = 5 * time.Minute
 )
 
+// playPrepareTimeout bounds stream resolution (including waiting on a native
+// runtime upgrade) below the TypeScript client's 30s default RPC timeout so a
+// timed-out play request can never activate playback after the app gave up.
+var playPrepareTimeout = 25 * time.Second
+
 // rpcError carries one of the standard plugin error codes.
 type rpcError struct {
 	Code    string `json:"code"` // "signIn" | "setup" | "unavailable" | "unsupported" | "internal"
@@ -65,21 +70,34 @@ type remoteServer struct {
 	resolver *playback.Resolver
 	reporter *activity.Reporter
 
-	cfgMu           sync.Mutex
-	audioQuality    string
-	wrapperAccount  string
-	manualUserToken bool
-	coversDir       string
-	userToken       string
-	devToken        string
-	storefront      string
-	listenHistory   bool
+	cfgMu               sync.Mutex
+	audioQuality        string
+	wrapperAccount      string
+	manualUserToken     bool
+	coversDir           string
+	dataDir             string
+	pluginDir           string
+	localWrapperWanted  bool
+	needsRuntimeUpgrade bool
+	userToken           string
+	devToken            string
+	storefront          string
+	listenHistory       bool
+
+	rtUpgradeMu sync.Mutex
+	rtUpgrade   *runtimeUpgradeFlight
 
 	coverMu       sync.Mutex
 	coverSources  map[string]coverSource
 	coverInflight map[string]*coverFlight
 
 	closeOnce sync.Once
+}
+
+type runtimeUpgradeFlight struct {
+	dataDir string
+	done    chan struct{}
+	err     error
 }
 
 func newRemoteServer(out io.Writer) (*remoteServer, error) {
@@ -350,6 +368,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			Account string `json:"account"`
 		}
 		_ = decodeParams(raw, &p)
+		if err := s.ensureNativeRuntimeForLocal(s.ctx); err != nil {
+			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+		}
 		acct := strings.TrimSpace(p.Account)
 		if acct == "" {
 			s.cfgMu.Lock()
@@ -369,6 +390,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"refreshAt": time.Now().Add(wrapperhost.TokenRefreshDelay(tok.Next, time.Now())).UnixMilli(),
 		}, nil
 	case "accounts":
+		if err := s.ensureNativeRuntimeForLocal(s.ctx); err != nil {
+			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+		}
 		accts, mode, err := s.wrapper.Accounts(s.ctx)
 		if err != nil {
 			return nil, s.remoteWrapperError(err)
@@ -431,6 +455,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		}
 		return map[string]any{"url": u}, nil
 	case "wake":
+		if err := s.ensureNativeRuntimeForLocal(s.ctx); err != nil {
+			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+		}
 		if err := s.wrapper.Wake(s.ctx); err != nil {
 			return nil, s.remoteWrapperError(err)
 		}
@@ -503,7 +530,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	s.engine.Configure(sc, msr)
 
 	artifactRoots := []string{}
-	if strings.TrimSpace(p.PluginDir) != "" {
+	if strings.TrimSpace(p.PluginDir) != "" && !hasRejectedBundledNativeRuntime(p.PluginDir) {
 		artifactRoots = append(artifactRoots, p.PluginDir)
 	}
 	var signInCmd []string
@@ -516,6 +543,28 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 			signInCmd = append(signInCmd, "--plugin-dir", p.PluginDir)
 		}
 	}
+	mode := strings.ToLower(strings.TrimSpace(p.WrapperMode))
+	localWanted := mode != "remote" && mode != "none" && strings.TrimSpace(p.WrapperURL) == ""
+	removedStale := false
+	if localWanted && p.DataDir != "" && nativeRuntimeDownloadSupported() {
+		// Remove any outdated v1 native-runtime cache before wrapperhost scans
+		// DataDir so wrapperhost v0.2 never launches a v1 binary with CLI v2 flags.
+		removedStale = invalidateStaleNativeRuntimeCache(p.DataDir)
+	}
+	s.cfgMu.Lock()
+	dataDirChanged := s.dataDir != p.DataDir
+	s.dataDir = p.DataDir
+	s.pluginDir = p.PluginDir
+	s.localWrapperWanted = localWanted
+	if !localWanted || p.DataDir == "" {
+		s.needsRuntimeUpgrade = false
+	} else if dataDirChanged {
+		s.needsRuntimeUpgrade = removedStale
+	} else if removedStale {
+		s.needsRuntimeUpgrade = true
+	}
+	s.cfgMu.Unlock()
+
 	if err := s.wrapper.Configure(wrapperhost.Config{
 		DataDir:             p.DataDir,
 		ArtifactRoots:       artifactRoots,
@@ -534,6 +583,81 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	s.resolver = resolver
 	s.cfgMu.Unlock()
 	return map[string]any{"ok": true}, nil
+}
+
+// ensureNativeRuntimeForLocal seamlessly downloads the protocol v2 native
+// runtime for existing local-wrapper listeners upgrading from v1 (who either
+// had a stale v1 cache pruned or already have signed-in local accounts), while
+// leaving fresh sign-ins to the interactive sign-in window's progress UI.
+func (s *remoteServer) ensureNativeRuntimeForLocal(ctx context.Context) error {
+	if !nativeRuntimeDownloadSupported() {
+		return nil
+	}
+	s.cfgMu.Lock()
+	dataDir := s.dataDir
+	pluginDir := s.pluginDir
+	localWanted := s.localWrapperWanted
+	needsUpgrade := s.needsRuntimeUpgrade
+	s.cfgMu.Unlock()
+
+	if !localWanted || dataDir == "" {
+		return nil
+	}
+	if nativeRuntimeInstalled(dataDir, pluginDir) {
+		if needsUpgrade {
+			s.cfgMu.Lock()
+			if s.dataDir == dataDir {
+				s.needsRuntimeUpgrade = false
+			}
+			s.cfgMu.Unlock()
+		}
+		return nil
+	}
+	if !needsUpgrade && !hasLocalWrapperAccounts(dataDir) {
+		return nil
+	}
+
+	s.rtUpgradeMu.Lock()
+	flight := s.rtUpgrade
+	if flight == nil || flight.dataDir != dataDir {
+		flight = &runtimeUpgradeFlight{
+			dataDir: dataDir,
+			done:    make(chan struct{}),
+		}
+		s.rtUpgrade = flight
+		s.wg.Add(1)
+		go func(f *runtimeUpgradeFlight) {
+			defer s.wg.Done()
+			err := upgradeCachedNativeRuntime(s.ctx, f.dataDir)
+			f.err = err
+			s.rtUpgradeMu.Lock()
+			if s.rtUpgrade == f {
+				s.rtUpgrade = nil
+			}
+			s.rtUpgradeMu.Unlock()
+			if err == nil {
+				s.cfgMu.Lock()
+				if s.dataDir == f.dataDir {
+					s.needsRuntimeUpgrade = false
+				}
+				s.cfgMu.Unlock()
+			} else if !errors.Is(err, context.Canceled) {
+				log.Printf("auto-upgrade native runtime: %v", err)
+			}
+			close(f.done)
+		}(flight)
+	}
+	s.rtUpgradeMu.Unlock()
+
+	select {
+	case <-flight.done:
+		return flight.err
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &rpcError{Code: "unavailable", Message: "updating built-in lossless runtime in background; try again shortly"}
+		}
+		return ctx.Err()
+	}
 }
 
 type streamParams struct {
@@ -610,13 +734,20 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 
+	resolveCtx, cancelResolve := context.WithTimeout(s.ctx, playPrepareTimeout)
+	defer cancelResolve()
+
 	h := s.engine.ClaimAhead(s.ctx, key)
 	if h == nil {
 		var err error
-		h, err = s.prepareHandle(s.ctx, p, quality, false)
+		h, err = s.prepareHandle(s.ctx, resolveCtx, p, quality, false)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if resolveCtx.Err() != nil {
+		h.Close()
+		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
 	if !s.engine.IsGenerationCurrent(p.Generation) {
 		h.Close()
@@ -662,7 +793,7 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	}
 	key := p.cacheKey(quality)
 	done := s.engine.Prefetch(s.ctx, key, func(ctx context.Context) (*trackHandle, error) {
-		return s.prepareHandle(ctx, p, quality, true)
+		return s.prepareHandle(ctx, ctx, p, quality, true)
 	})
 	go func() {
 		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
@@ -696,6 +827,7 @@ func (s *remoteServer) newPlaybackResolver(dataDir string) (*playback.Resolver, 
 			tok, account, manual := s.userToken, s.wrapperAccount, s.manualUserToken
 			s.cfgMu.Unlock()
 			if refresh && !manual {
+				_ = s.ensureNativeRuntimeForLocal(ctx)
 				if got, err := s.wrapper.Token(ctx, account); err == nil && strings.TrimSpace(got.Token) != "" {
 					tok = strings.TrimSpace(got.Token)
 					s.cfgMu.Lock()
@@ -712,6 +844,9 @@ func (s *remoteServer) newPlaybackResolver(dataDir string) (*playback.Resolver, 
 			return sf, nil
 		},
 		WrapperEndpoint: func(ctx context.Context) (playback.Endpoint, error) {
+			if err := s.ensureNativeRuntimeForLocal(ctx); err != nil {
+				return playback.Endpoint{}, err
+			}
 			if s.wrapper.Mode() == "none" {
 				return playback.Endpoint{}, playback.ErrNoWrapper
 			}
@@ -755,12 +890,12 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
-func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, quality string, ahead bool) (*trackHandle, error) {
+func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p streamParams, quality string, ahead bool) (*trackHandle, error) {
 	if strings.EqualFold(p.Kind, "direct") {
 		if p.URL == "" {
 			return nil, &rpcError{Code: "unavailable", Message: "url is required"}
 		}
-		return s.engine.OpenTrack(ctx, player.TrackRequest{
+		return s.engine.OpenTrack(streamCtx, player.TrackRequest{
 			Key:              p.cacheKey(quality),
 			TrackID:          p.TrackID,
 			CacheID:          p.TrackID,
@@ -774,7 +909,7 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	// A cache probe has no URL. A song already decrypted and kept plays without
 	// resolving it again: no webPlayback, license request, wrapper round-trip,
 	// or local VM boot.
-	probe, probeErr := s.engine.OpenTrack(ctx, player.TrackRequest{
+	probe, probeErr := s.engine.OpenTrack(streamCtx, player.TrackRequest{
 		Key:              p.cacheKey(quality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,
@@ -791,13 +926,20 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	if err != nil {
 		return nil, err
 	}
-	st, err := r.Resolve(ctx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
+	st, err := r.Resolve(resolveCtx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
 	if err != nil {
+		var re *rpcError
+		if errors.As(err, &re) {
+			return nil, re
+		}
 		var pe *playback.Error
 		if errors.As(err, &pe) {
 			return nil, &rpcError{Code: pe.Code, Message: pe.Error()}
 		}
 		return nil, err
+	}
+	if resolveCtx.Err() != nil {
+		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
 	info := player.LoudnessInfo(st.Loudness)
 	if info == nil {
@@ -810,7 +952,7 @@ func (s *remoteServer) prepareHandle(ctx context.Context, p streamParams, qualit
 	info.SampleRate = st.SampleRate
 	info.BitDepth = st.BitDepth
 	info.Size = st.Size
-	return s.engine.OpenTrack(ctx, player.TrackRequest{
+	return s.engine.OpenTrack(streamCtx, player.TrackRequest{
 		Key:              p.cacheKey(quality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,

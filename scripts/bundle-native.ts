@@ -10,12 +10,32 @@
 // and never committed to this repo.
 
 import { execFileSync } from "node:child_process";
-import { access, chmod, cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildPlugin, out, root } from "./build.ts";
 import { buildHelper } from "./helper.ts";
+
+const NATIVE_PROTOCOL_VERSION = "2";
+const REQUIRED_V2_CLI_FLAGS = ["--runtime-dir", "--base-dir", "--authenticate"] as const;
+
+async function writeVerifiedProtocolMarker(rtDir: string, serverFile: string): Promise<void> {
+  const bin = await readFile(join(rtDir, serverFile));
+  for (const flag of REQUIRED_V2_CLI_FLAGS) {
+    if (!bin.includes(Buffer.from(flag))) {
+      throw new Error(`${join(rtDir, serverFile)} is missing protocol v2 CLI flag ${flag}; refusing to mark as v2`);
+    }
+  }
+  const versionPath = join(rtDir, "VERSION.txt");
+  if (await exists(versionPath)) {
+    const versionText = await readFile(versionPath, "utf8");
+    if (/\bcommit:\s*ea6afb5\b/i.test(versionText)) {
+      throw new Error(`${versionPath} identifies legacy protocol v1 runtime ea6afb5; refusing to mark as v2`);
+    }
+  }
+  await writeFile(join(rtDir, ".protocol-version"), `${NATIVE_PROTOCOL_VERSION}\n`);
+}
 
 type NativeTarget = "darwin-arm64" | "linux-amd64" | "windows-amd64";
 
@@ -93,6 +113,7 @@ async function bundleDarwinArm64(): Promise<void> {
 
     await cp(await buildHelper("darwin", "arm64"), join(out, "bin/amhelper"));
     await cp(pkgDir, join(out, "native-runtime"), { recursive: true });
+    await writeVerifiedProtocolMarker(join(out, "native-runtime"), "native-lite-server");
 
     await chmod(join(out, "bin/amhelper"), 0o755);
     await chmod(join(out, "native-runtime/native-lite-server"), 0o755);
@@ -143,6 +164,7 @@ async function bundleLinuxAmd64(): Promise<void> {
 
     await cp(await buildHelper("linux", "amd64"), join(out, "bin/amhelper"));
     await cp(pkgDir, join(out, "native-runtime"), { recursive: true });
+    await writeVerifiedProtocolMarker(join(out, "native-runtime"), "native-lite-server");
 
     await chmod(join(out, "bin/amhelper"), 0o755);
     await chmod(join(out, "native-runtime/native-lite-server"), 0o755);
@@ -253,6 +275,7 @@ async function bundleWindowsAmd64(): Promise<void> {
     ((await exists(join(root, "../wrapper/rootfs/system/lib64"))) ? join(root, "../wrapper/rootfs/system/lib64") : "");
   if (localRootfs) fetchArgs.push("--from-dir", localRootfs);
   run(py, fetchArgs);
+  await writeVerifiedProtocolMarker(join(out, "native-runtime"), "native-lite-server.exe");
 
   for (const rel of [
     "bin/amhelper.exe",

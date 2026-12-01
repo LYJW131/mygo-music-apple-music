@@ -63,14 +63,16 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          bash .deps/native-lite/windows/scripts/build-windows-amd64.sh "$(pwd)/.deps/win-build" "$(pwd)/.deps/win-runtime"
+          RT="$(pwd)/.deps/win-runtime"
+          bash .deps/native-lite/windows/scripts/build-windows-amd64.sh "$(pwd)/.deps/win-build" "$RT"
+          cp -f /ucrt64/bin/libstdc++-6.dll /ucrt64/bin/libgcc_s_seh-1.dll /ucrt64/bin/libwinpthread-1.dll "$RT/"
+          echo "UCRT_BIN=$(cygpath -m /ucrt64/bin)" >> "$GITHUB_ENV"
       - name: Bundle Windows native plugin
         shell: bash
         env:
           NATIVE_LITE_DIR: .deps/native-lite
           NATIVE_RUNTIME_DIR: .deps/win-runtime
           WRAPPER_ROOTFS_DIR: .deps/wrapper/rootfs/system/lib64
-          UCRT_BIN: C:/msys64/ucrt64/bin
         run: |
           node scripts/bundle-native.ts --platform windows-amd64
           mkdir -p .deps/win-bundle

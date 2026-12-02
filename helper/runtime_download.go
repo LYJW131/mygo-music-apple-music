@@ -31,7 +31,7 @@ const (
 	nativeProtocolVersion = "2"
 	// pinnedNativeLiteTag is the verified upstream AMDL-Web/native-lite protocol v2
 	// release used for local builds before a v0.4.4+ plugin release exists.
-	pinnedNativeLiteTag = "runtime-fcae52cfc1dd"
+	pinnedNativeLiteTag = "runtime-3320bd6aa8a7"
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags

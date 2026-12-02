@@ -104,7 +104,7 @@ func buildFakeRuntimeZipWithContent(t *testing.T, serverContent, versionTxt stri
 
 func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
 	t.Helper()
-	return buildFakeRuntimeZipWithContent(t, fakeV2ServerScript, "commit:  fcae52c\n")
+	return buildFakeRuntimeZipWithContent(t, fakeV2ServerScript, "commit:  3320bd6\n")
 }
 
 func TestDownloadAndInstallNativeRuntime(t *testing.T) {

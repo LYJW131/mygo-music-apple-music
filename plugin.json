@@ -1,7 +1,7 @@
 {
   "id": "apple-music",
   "name": "Apple Music",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "minAppVersion": "0.1.23",
   "main": "index.js",
   "playback": "remote",

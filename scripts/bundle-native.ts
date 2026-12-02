@@ -135,7 +135,7 @@ async function bundleLinuxAmd64(): Promise<void> {
   try {
     let pkgDir = nativeDistDir;
     if (!pkgDir) {
-      let nativeBuildDir = resolve(process.env.NATIVE_BUILD_DIR || join(nativeLiteDir, "runtime/linux-amd64"));
+      let nativeBuildDir = resolve(process.env.NATIVE_BUILD_DIR || join(nativeLiteDir, "linux/runtime/linux-amd64"));
       if (!(await exists(join(nativeBuildDir, "native-lite-server")))) {
         if (process.platform === "linux" && process.arch === "x64") {
           const workDir = join(stage, "native-work");
@@ -212,6 +212,59 @@ function findPythonCommand(): string {
   throw new Error("python3/python is required to fetch and slim Android x86_64 .so libraries");
 }
 
+const WINDOWS_REQUIRED_NOTICES: readonly (readonly [srcRel: string, dstName: string])[] = [
+  ["LICENSE", "LICENSE"],
+  ["third_party/THIRD_PARTY.md", "THIRD_PARTY.md"],
+  ["third_party/LICENSE.Adam", "LICENSE.Adam"],
+  ["third_party/LICENSE.cJSON", "LICENSE.cJSON"],
+  ["third_party/LICENSE.cpp-httplib", "LICENSE.cpp-httplib"],
+  ["third_party/dobby/LICENSE", "LICENSE.Dobby"],
+  ["third_party/libhybris-win/LICENSE.Apache2", "LICENSE.Apache2"],
+  ["third_party/libhybris-win/LICENSE.BSD-2", "LICENSE.BSD-2"],
+  ["third_party/libhybris-win/LICENSE.BSD-3", "LICENSE.BSD-3"],
+  ["third_party/libhybris-win/LICENSE.BSD-4", "LICENSE.BSD-4"],
+  ["third_party/libhybris-win/LICENSE.GPL3", "LICENSE.GPL3"],
+  ["third_party/libhybris-win/LICENSE.ISC", "LICENSE.ISC"],
+  ["third_party/libhybris-win/LICENSE.LGPLv21", "LICENSE.LGPLv21"],
+  ["third_party/libhybris-win/LICENSE.MIT", "LICENSE.MIT"],
+];
+
+// Mirrors native-lite/windows/scripts/package-windows-amd64.sh so raw runtime
+// directories without pre-packaged notices/ still ship every required license.
+export async function copyWindowsNotices(rtSrc: string, nativeLiteRoot: string, noticesOut: string): Promise<void> {
+  await mkdir(noticesOut, { recursive: true });
+  const noticesSrc = join(rtSrc, "notices");
+  if (await exists(noticesSrc)) {
+    await cp(noticesSrc, noticesOut, { recursive: true });
+    return;
+  }
+
+  for (const [srcRel, dstName] of WINDOWS_REQUIRED_NOTICES) {
+    const src = join(nativeLiteRoot, srcRel);
+    if (!(await exists(src))) {
+      throw new Error(`missing required license/notice: ${src}`);
+    }
+    await cp(src, join(noticesOut, dstName));
+  }
+
+  const dobbyVersion = join(nativeLiteRoot, "third_party/dobby/VERSION.native-lite");
+  if (await exists(dobbyVersion)) {
+    await cp(dobbyVersion, join(noticesOut, "Dobby.VERSION.native-lite"));
+  }
+
+  const copiedHybris = new Set(
+    WINDOWS_REQUIRED_NOTICES.filter(([srcRel]) => srcRel.startsWith("third_party/libhybris-win/")).map(
+      ([, dstName]) => dstName,
+    ),
+  );
+  const hybrisDir = join(nativeLiteRoot, "third_party/libhybris-win");
+  for (const ent of await readdir(hybrisDir)) {
+    if (ent.startsWith("LICENSE.") && !copiedHybris.has(ent)) {
+      await cp(join(hybrisDir, ent), join(noticesOut, ent));
+    }
+  }
+}
+
 async function bundleWindowsAmd64(): Promise<void> {
   const rtSrc = await resolveWindowsRuntimeSrc();
   for (const rel of ["native-lite-server.exe", "libdrm_client.dll", "libhybris-core.dll", "hybris-linker/q.so"]) {
@@ -246,24 +299,7 @@ async function bundleWindowsAmd64(): Promise<void> {
     await cp(src, join(out, "native-runtime", dll));
   }
 
-  const noticesSrc = join(rtSrc, "notices");
-  if (await exists(noticesSrc)) {
-    await cp(noticesSrc, join(out, "native-runtime/notices"), { recursive: true });
-  } else {
-    const thirdParty = join(nativeLiteDir, "windows/third_party");
-    for (const rel of ["LICENSE.Adam", "THIRD_PARTY.md", "dobby/LICENSE", "dobby/VERSION.native-lite"]) {
-      const p = join(thirdParty, rel);
-      if (await exists(p)) await cp(p, join(out, "native-runtime/notices", rel.replace(/\//g, ".")));
-    }
-    const hybrisDir = join(thirdParty, "libhybris-win");
-    if (await exists(hybrisDir)) {
-      for (const ent of await readdir(hybrisDir)) {
-        if (ent.startsWith("LICENSE.")) {
-          await cp(join(hybrisDir, ent), join(out, "native-runtime/notices", ent));
-        }
-      }
-    }
-  }
+  await copyWindowsNotices(rtSrc, nativeLiteDir, join(out, "native-runtime/notices"));
 
   const py = findPythonCommand();
   const fetchArgs = [
@@ -303,6 +339,6 @@ export async function bundleNative(target: NativeTarget = resolveTargetPlatform(
   await bundleWindowsAmd64();
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await bundleNative();
 }

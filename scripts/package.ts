@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { buildPlugin, out, root } from "./build.ts";
-import { buildHelper, programName, targets } from "./helper.ts";
+import { buildHelpers, programName, targets } from "./helper.ts";
 
 async function walk(dir: string): Promise<string[]> {
   const found: string[] = [];
@@ -86,13 +86,16 @@ if (!onlyLinuxAmd64) {
 }
 if (Object.keys(nativeLinuxFiles).length) await pack("native-runtime-linux-amd64.zip", nativeLinuxFiles);
 
-for (const [os, arch] of targets) {
-  if (onlyLinuxAmd64) continue;
-  const program = await readFile(await buildHelper(os, arch));
-  // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
-  const attrs = (0o100755 << 16) >>> 0;
-  await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
-    ...plugin,
-    [`bin/${programName(os)}`]: [program, { mtime, os: 3, attrs }],
-  });
+if (!onlyLinuxAmd64) {
+  const helperPaths = await buildHelpers(targets);
+  for (let i = 0; i < targets.length; i++) {
+    const [os, arch] = targets[i];
+    const program = await readFile(helperPaths[i]);
+    // Unix's rwxr-xr-x in the entry's external attributes, which the app keeps.
+    const attrs = (0o100755 << 16) >>> 0;
+    await pack(`mygo-music-apple-music-v${version}-${os}-${arch}.zip`, {
+      ...plugin,
+      [`bin/${programName(os)}`]: [program, { mtime, os: 3, attrs }],
+    });
+  }
 }

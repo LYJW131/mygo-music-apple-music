@@ -2,9 +2,10 @@
 // release ships it for: dist/helper/<os>-<arch>/amhelper[.exe]. With --here,
 // only for this machine, into dist/plugin/bin/, to try it in the app.
 
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { out, root } from "./build.ts";
@@ -30,11 +31,18 @@ export const helperDir = join(root, "dist/helper");
 
 export const programName = (os: string) => (os === "windows" ? "amhelper.exe" : "amhelper");
 
-function go(args: string[], env: Record<string, string> = {}): void {
-  execFileSync("go", args, {
-    cwd: join(root, "helper"),
-    stdio: "inherit",
-    env: { ...process.env, CGO_ENABLED: "0", ...env },
+function go(args: string[], env: Record<string, string> = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("go", args, {
+      cwd: join(root, "helper"),
+      stdio: "inherit",
+      env: { ...process.env, CGO_ENABLED: "0", ...env },
+    });
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`go ${args.join(" ")} failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
+    });
   });
 }
 
@@ -45,8 +53,26 @@ export async function buildHelper(os: string, arch: string): Promise<string> {
   const path = join(dir, programName(os));
   // -trimpath and no build ID, so that the same source makes the same program.
   const ldflags = `-s -w -buildid= -X main.runtimeReleaseTag=${runtimeReleaseTag}`;
-  go(["build", "-trimpath", `-ldflags=${ldflags}`, "-o", path, "."], { GOOS: os, GOARCH: arch });
+  await go(["build", "-trimpath", `-ldflags=${ldflags}`, "-o", path, "."], { GOOS: os, GOARCH: arch });
   return path;
+}
+
+/** Builds amhelper for every target in parallel with bounded concurrency. */
+export async function buildHelpers(
+  list: ReadonlyArray<readonly [string, string]> = targets,
+  concurrency = Math.min(4, Math.max(1, availableParallelism())),
+): Promise<string[]> {
+  const results = new Array<string>(list.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < list.length) {
+      const idx = next++;
+      const [os, arch] = list[idx];
+      results[idx] = await buildHelper(os, arch);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, () => worker()));
+  return results;
 }
 
 const goNames: Record<string, string> = { x64: "amd64", arm64: "arm64", win32: "windows" };
@@ -61,7 +87,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log(`built ${join(out, "bin", programName(os))}`);
   } else {
     await rm(helperDir, { recursive: true, force: true });
-    for (const [os, arch] of targets) await buildHelper(os, arch);
+    await buildHelpers(targets);
     console.log(`built amhelper for ${targets.length} platforms in ${helperDir}`);
   }
 }

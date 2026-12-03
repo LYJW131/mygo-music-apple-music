@@ -1,0 +1,83 @@
+name: Set up Go with split module and build caches
+description: >-
+  Installs the Go version declared in helper/go.mod and separates immutable
+  GOMODCACHE (keyed on helper/go.sum) from scoped daily GOCACHE so check and
+  platform e2e jobs do not overwrite each other's build cache and PRs/tags do
+  not exhaust the 10 GB repository cache limit.
+
+inputs:
+  scope:
+    description: Build cache scope (for example, check or e2e).
+    default: check
+  save:
+    description: >-
+      Whether to save caches on completion ('true' on main pushes; 'false' for
+      restore-only PRs and release tags).
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: helper/go.mod
+        cache: false
+
+    - name: Compute Go cache paths and keys
+      id: meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        gomodcache=$(go env GOMODCACHE)
+        gocache=$(go env GOCACHE)
+        goversion=$(go env GOVERSION)
+        day=$(date -u +%Y-%m-%d)
+        if command -v sha256sum >/dev/null 2>&1; then
+          mod_hash=$(sha256sum helper/go.sum | awk '{print $1}')
+        else
+          mod_hash=$(shasum -a 256 helper/go.sum | awk '{print $1}')
+        fi
+        {
+          echo "gomodcache=$gomodcache"
+          echo "gocache=$gocache"
+          echo "goversion=$goversion"
+          echo "day=$day"
+          echo "mod_hash=$mod_hash"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules
+      if: inputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.meta.outputs.gomodcache }}
+        key: gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ steps.meta.outputs.mod_hash }}
+        restore-keys: |
+          gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-
+
+    - name: Restore Go modules
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.meta.outputs.gomodcache }}
+        key: gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ steps.meta.outputs.mod_hash }}
+        restore-keys: |
+          gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-
+
+    - name: Cache Go build
+      if: inputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.meta.outputs.gocache }}
+        key: gobuild-v1-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          gobuild-v1-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-
+
+    - name: Restore Go build
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.meta.outputs.gocache }}
+        key: gobuild-v1-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          gobuild-v1-${{ inputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-

@@ -15,9 +15,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The checks, and the plugin played on every platform it ships for.
+  # The checks, the plugin played on every platform it ships for, and the
+  # release zips built once with RELEASE_TAG stamped into amhelper.
   ci:
     uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      upload_release: true
 
   release:
     needs: [ci]
@@ -43,20 +47,11 @@ jobs:
             echo "$TAG isn't on main" >&2
             exit 1
           fi
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Download release zips from CI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version-file: .nvmrc
-          cache: npm
-      # amhelper, the lossless helper, is Go.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: helper/go.mod
-          cache-dependency-path: helper/go.sum
-      - run: npm ci
-      - env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: npm run check
-      - run: git diff --exit-code
+          name: release-zips
+          path: dist/release
       - name: Fetch prebuilt native-runtime archives
         env:
           GH_TOKEN: ${{ github.token }}

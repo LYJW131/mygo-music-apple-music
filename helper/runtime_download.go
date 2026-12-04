@@ -29,15 +29,19 @@ const (
 	nativeProtocolVersionFile = ".protocol-version"
 	// nativeProtocolVersion is the CLI protocol version required by wrapperhost v0.2+.
 	nativeProtocolVersion = "2"
+	// nativeRuntimeTagFile records the pinned AMDL-Web/native-lite release tag
+	// written when amhelper installs a cached runtime under dataDir so plugin
+	// upgrades invalidate older protocol v2 caches automatically.
+	nativeRuntimeTagFile = ".runtime-tag"
 	// pinnedNativeLiteTag is the verified upstream AMDL-Web/native-lite protocol v2
-	// release used for local builds before a v0.4.4+ plugin release exists.
-	pinnedNativeLiteTag = "runtime-3320bd6aa8a7"
+	// release pinned for this plugin version (and used as the cache tag marker).
+	pinnedNativeLiteTag = "runtime-02fec7928808"
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags
-// "-X main.runtimeReleaseTag=v0.4.4" so prereleases and releases download the
+// "-X main.runtimeReleaseTag=v0.4.5" so prereleases and releases download the
 // matching native-runtime archive.
-var runtimeReleaseTag = "v0.4.4"
+var runtimeReleaseTag = "v0.4.5"
 
 type runtimeDownloadProgress struct {
 	Stage       string // "downloading" | "verifying" | "extracting"
@@ -122,15 +126,28 @@ func readNativeProtocolVersion(rtDir string) (string, bool) {
 	return strings.TrimSpace(string(raw)), true
 }
 
+func readNativeRuntimeTag(rtDir string) (string, bool) {
+	raw, err := os.ReadFile(filepath.Join(rtDir, nativeRuntimeTagFile))
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(raw)), true
+}
+
 // isValidNativeRuntimeDir validates a downloaded/cached native-runtime
-// directory under dataDir. It requires both the platform runtime files and the
-// matching protocol version marker so older v1 caches are invalidated on upgrade.
+// directory under dataDir. It requires the platform runtime files, the matching
+// protocol version marker, and the pinned runtime tag marker so both v1 caches
+// and older v2 runtime builds are invalidated on plugin upgrade.
 func isValidNativeRuntimeDir(rtDir string) bool {
 	if !hasNativeRuntimeFiles(rtDir) {
 		return false
 	}
 	ver, ok := readNativeProtocolVersion(rtDir)
-	return ok && ver == nativeProtocolVersion
+	if !ok || ver != nativeProtocolVersion {
+		return false
+	}
+	tag, ok := readNativeRuntimeTag(rtDir)
+	return ok && tag == pinnedNativeLiteTag
 }
 
 // isValidBundledNativeRuntimeDir validates a native-runtime directory bundled
@@ -163,9 +180,10 @@ func hasRejectedBundledNativeRuntime(pluginDir string) bool {
 }
 
 // invalidateStaleNativeRuntimeCache removes an outdated cached native-runtime
-// directory under dataDir (such as a v1 cache missing the protocol v2 marker)
-// so wrapperhost never launches an incompatible binary with CLI v2 flags.
-// Account sessions under dataDir/wrapper-accounts are never touched.
+// directory under dataDir (such as a v1 cache or an older protocol v2 cache
+// missing or mismatching the pinned runtime tag) so wrapperhost never launches
+// an outdated runtime binary. Account sessions under dataDir/wrapper-accounts
+// are never touched.
 func invalidateStaleNativeRuntimeCache(dataDir string) bool {
 	if strings.TrimSpace(dataDir) == "" {
 		return false
@@ -181,7 +199,7 @@ func invalidateStaleNativeRuntimeCache(dataDir string) bool {
 		log.Printf("remove stale native-runtime cache %s: %v", rtDir, err)
 		return false
 	}
-	log.Printf("removed outdated native-runtime cache (requires protocol v%s)", nativeProtocolVersion)
+	log.Printf("removed outdated native-runtime cache (requires protocol v%s, tag %s)", nativeProtocolVersion, pinnedNativeLiteTag)
 	return true
 }
 
@@ -443,6 +461,10 @@ func extractNativeRuntimeZip(zipPath, dataDir string) error {
 	markerPath := filepath.Join(stageDir, nativeProtocolVersionFile)
 	if err := os.WriteFile(markerPath, []byte(nativeProtocolVersion+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write protocol version marker: %w", err)
+	}
+	tagPath := filepath.Join(stageDir, nativeRuntimeTagFile)
+	if err := os.WriteFile(tagPath, []byte(pinnedNativeLiteTag+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write runtime tag marker: %w", err)
 	}
 	if !isValidNativeRuntimeDir(stageDir) {
 		return errors.New("downloaded runtime archive is incomplete")

@@ -1,13 +1,13 @@
-github.com/AMDL-Web/amcore-go v0.1.3 h1:AFg2/39nMJE1W5gDJtG3lp2coZ+PELSfyx3shCrPoSw=
-github.com/AMDL-Web/amcore-go v0.1.3/go.mod h1:pHDvx0YzYtgMGJhVPTSVp1DnfDH9yAwIlZwo7eojqsk=
+github.com/AMDL-Web/amcore-go v0.2.0 h1:rMUzF4sP+qFYafkvboNTnaN8w9Vdr9Aj04B49nE7t3w=
+github.com/AMDL-Web/amcore-go v0.2.0/go.mod h1:pHDvx0YzYtgMGJhVPTSVp1DnfDH9yAwIlZwo7eojqsk=
 github.com/AMDL-Web/amcore-go/activity v0.1.0 h1:N7QiybyPTI27XrNXg3PtbAap5laGHyARn6A6iC6AJs0=
 github.com/AMDL-Web/amcore-go/activity v0.1.0/go.mod h1:GoeOmKMCqikz/1aX3oS+0vaEXU/nUTsKqIU2NgLQueI=
 github.com/AMDL-Web/amcore-go/playback v0.1.0 h1:SQaq/6GDt48F3m8FjG6nazYS6BsHZkwxJyb1BPVTTic=
 github.com/AMDL-Web/amcore-go/playback v0.1.0/go.mod h1:fhcNOOv9MPKJPXvrVRp1Fy11vD+q3EeiypmnniRH4vc=
 github.com/AMDL-Web/amcore-go/player v0.1.0 h1:38WrtyZnWGqinCpx01gh5cWFd/DUqcWIj+JZcnMki9I=
 github.com/AMDL-Web/amcore-go/player v0.1.0/go.mod h1:Lsa03fhong3SceVE5qTgOi6arup0EZ17fZvqCnDTobk=
-github.com/AMDL-Web/amcore-go/wrapperhost v0.2.0 h1:dl11e404EVrVU6Y25h7emwyif4njqrBrTyY4vnXbk4Q=
-github.com/AMDL-Web/amcore-go/wrapperhost v0.2.0/go.mod h1:GsPekjK79qb7eVxFy0yv99gDEBo+TKmCZurA2QuIG4A=
+github.com/AMDL-Web/amcore-go/wrapperhost v0.3.0 h1:a+qpSLv2sW7AhrCA/wJT8XyLo5TRrlEe9cNT8wjCzss=
+github.com/AMDL-Web/amcore-go/wrapperhost v0.3.0/go.mod h1:CVuDqBMbLBLPGo9zo4v2VCEVBcC9p6IxR3cPiVrCPkk=
 github.com/Eyevinn/mp4ff v0.62.0 h1:Vx4U0xUfSdcwEgw1wBbTZ53+yZhlJpT7eIAkLUDaxmM=
 github.com/Eyevinn/mp4ff v0.62.0/go.mod h1:97zsDIJUiDTYqKpqq/b1K9foamxXmvsgE4GdPrPK3ks=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=

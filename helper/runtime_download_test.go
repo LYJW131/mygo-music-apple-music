@@ -104,7 +104,7 @@ func buildFakeRuntimeZipWithContent(t *testing.T, serverContent, versionTxt stri
 
 func buildFakeRuntimeZip(t *testing.T) ([]byte, string) {
 	t.Helper()
-	return buildFakeRuntimeZipWithContent(t, fakeV2ServerScript, "commit:  3320bd6\n")
+	return buildFakeRuntimeZipWithContent(t, fakeV2ServerScript, "commit:  02fec79\n")
 }
 
 func TestDownloadAndInstallNativeRuntime(t *testing.T) {
@@ -146,6 +146,10 @@ func TestDownloadAndInstallNativeRuntime(t *testing.T) {
 	ver, ok := readNativeProtocolVersion(filepath.Join(dataDir, "native-runtime"))
 	if !ok || ver != nativeProtocolVersion {
 		t.Fatalf("protocol version marker = %q (ok=%v), want %q", ver, ok, nativeProtocolVersion)
+	}
+	tag, ok := readNativeRuntimeTag(filepath.Join(dataDir, "native-runtime"))
+	if !ok || tag != pinnedNativeLiteTag {
+		t.Fatalf("runtime tag marker = %q (ok=%v), want %q", tag, ok, pinnedNativeLiteTag)
 	}
 	if runtime.GOOS != "windows" {
 		st, err := os.Stat(filepath.Join(dataDir, "native-runtime", "native-lite-server"))
@@ -239,6 +243,10 @@ func TestStaleV1CacheTriggersRedownloadAndPreservesAccounts(t *testing.T) {
 	ver, ok := readNativeProtocolVersion(rtDir)
 	if !ok || ver != nativeProtocolVersion {
 		t.Fatalf("protocol version after upgrade = %q (ok=%v), want %q", ver, ok, nativeProtocolVersion)
+	}
+	tag, ok := readNativeRuntimeTag(rtDir)
+	if !ok || tag != pinnedNativeLiteTag {
+		t.Fatalf("runtime tag after upgrade = %q (ok=%v), want %q", tag, ok, pinnedNativeLiteTag)
 	}
 
 	// Signed-in account session data must remain untouched.
@@ -339,11 +347,13 @@ func TestRuntimeArchiveURLsFallbackForLegacyTags(t *testing.T) {
 		}
 	}
 
-	runtimeReleaseTag = "v0.4.4"
-	zipURL, _ := runtimeArchiveURLs()
-	wantPrefix := "https://github.com/LYJW131/mygo-music-apple-music/releases/download/v0.4.4/"
-	if !strings.HasPrefix(zipURL, wantPrefix) {
-		t.Fatalf("tag v0.4.4: got %q, want prefix %q", zipURL, wantPrefix)
+	for _, tag := range []string{"v0.4.4", "v0.4.5"} {
+		runtimeReleaseTag = tag
+		zipURL, _ := runtimeArchiveURLs()
+		wantPrefix := "https://github.com/LYJW131/mygo-music-apple-music/releases/download/" + tag + "/"
+		if !strings.HasPrefix(zipURL, wantPrefix) {
+			t.Fatalf("tag %s: got %q, want prefix %q", tag, zipURL, wantPrefix)
+		}
 	}
 }
 
@@ -503,5 +513,133 @@ func TestSlowRuntimeUpgradeRespectsDeadlineWithoutLatePlayback(t *testing.T) {
 	st := mustMap(t, h.call("state", nil).Result)
 	if st["playing"] != false || st["trackId"] != nil && st["trackId"] != "" {
 		t.Fatalf("expected no late playback activation after timeout, got state %+v", st)
+	}
+}
+
+func TestStaleV044CacheWithoutRuntimeTagInvalidatesAndRedownloads(t *testing.T) {
+	zipBytes, shaHex := buildFakeRuntimeZip(t)
+	var downloads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			_, _ = w.Write([]byte(shaHex + "  native-runtime.zip\n"))
+			return
+		}
+		downloads.Add(1)
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AMHELPER_RUNTIME_URL", srv.URL+"/native-runtime.zip")
+
+	dataDir := t.TempDir()
+	rtDir := filepath.Join(dataDir, "native-runtime")
+
+	// Simulate an existing v0.4.4 cache: valid protocol v2 marker, no .runtime-tag.
+	v2 := nativeProtocolVersion + "\n"
+	seedFakeRuntimeDir(t, rtDir, true, &v2)
+	staleMarker := filepath.Join(rtDir, "v044-only-file")
+	if err := os.WriteFile(staleMarker, []byte("old-v044"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Signed-in local account under wrapper-accounts must remain untouched.
+	acctDir := filepath.Join(dataDir, "wrapper-accounts", "instances", "44444444-4444-4444-4444-444444444444")
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acctMarker := filepath.Join(acctDir, "APPLE_ID")
+	if err := os.WriteFile(acctMarker, []byte("v044-user@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if isValidNativeRuntimeDir(rtDir) || nativeRuntimeInstalled(dataDir, "") {
+		t.Fatal("expected v0.4.4 cache without .runtime-tag to be rejected")
+	}
+
+	// configure must invalidate the stale v0.4.4 cache without touching wrapper-accounts.
+	h := newRPCTestHarness(t)
+	if cfg := h.call("configure", map[string]any{"dataDir": dataDir, "wrapperMode": "local"}); !cfg.OK {
+		t.Fatalf("configure failed: %+v", cfg.Error)
+	}
+	if _, err := os.Stat(rtDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale v0.4.4 cache to be removed during configure, stat err=%v", err)
+	}
+	if downloads.Load() != 0 {
+		t.Fatalf("configure should not download synchronously, got %d downloads", downloads.Load())
+	}
+
+	// ensureNativeRuntimeForLocal re-downloads the pinned runtime once and writes .runtime-tag.
+	if err := h.srv.ensureNativeRuntimeForLocal(context.Background()); err != nil {
+		t.Fatalf("ensureNativeRuntimeForLocal failed: %v", err)
+	}
+	if downloads.Load() != 1 {
+		t.Fatalf("download count = %d, want 1", downloads.Load())
+	}
+	if !isValidNativeRuntimeDir(rtDir) || !nativeRuntimeInstalled(dataDir, "") {
+		t.Fatal("expected refreshed runtime with matching .runtime-tag to be valid")
+	}
+	if _, err := os.Stat(staleMarker); !os.IsNotExist(err) {
+		t.Fatalf("expected old v0.4.4 file to be replaced, stat err=%v", err)
+	}
+	tag, ok := readNativeRuntimeTag(rtDir)
+	if !ok || tag != pinnedNativeLiteTag {
+		t.Fatalf("runtime tag = %q (ok=%v), want %q", tag, ok, pinnedNativeLiteTag)
+	}
+
+	// Matching .runtime-tag must be preserved across configure and not re-downloaded.
+	if invalidateStaleNativeRuntimeCache(dataDir) {
+		t.Fatal("expected matching .runtime-tag cache to be preserved")
+	}
+	if cfg := h.call("configure", map[string]any{"dataDir": dataDir, "wrapperMode": "local"}); !cfg.OK {
+		t.Fatalf("second configure failed: %+v", cfg.Error)
+	}
+	if err := h.srv.ensureNativeRuntimeForLocal(context.Background()); err != nil {
+		t.Fatalf("second ensureNativeRuntimeForLocal failed: %v", err)
+	}
+	if downloads.Load() != 1 {
+		t.Fatalf("expected matching .runtime-tag cache to skip re-download, got %d downloads", downloads.Load())
+	}
+
+	// Signed-in account session data must remain untouched throughout.
+	gotAcct, err := os.ReadFile(acctMarker)
+	if err != nil {
+		t.Fatalf("account session lost during v0.4.4 cache invalidation: %v", err)
+	}
+	if strings.TrimSpace(string(gotAcct)) != "v044-user@example.com" {
+		t.Fatalf("unexpected account marker: %q", string(gotAcct))
+	}
+}
+
+func TestMismatchedRuntimeTagInvalidatesWithoutTouchingAccounts(t *testing.T) {
+	dataDir := t.TempDir()
+	rtDir := filepath.Join(dataDir, "native-runtime")
+	v2 := nativeProtocolVersion + "\n"
+	seedFakeRuntimeDir(t, rtDir, true, &v2)
+	if err := os.WriteFile(filepath.Join(rtDir, nativeRuntimeTagFile), []byte("runtime-3320bd6aa8a7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	acctDir := filepath.Join(dataDir, "wrapper-accounts", "instances", "55555555-5555-5555-5555-555555555555")
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acctMarker := filepath.Join(acctDir, "APPLE_ID")
+	if err := os.WriteFile(acctMarker, []byte("keep-me@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if isValidNativeRuntimeDir(rtDir) {
+		t.Fatal("expected mismatched .runtime-tag cache to be rejected")
+	}
+	if !invalidateStaleNativeRuntimeCache(dataDir) {
+		t.Fatal("expected invalidateStaleNativeRuntimeCache to remove mismatched .runtime-tag cache")
+	}
+	if _, err := os.Stat(rtDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale cache dir to be removed, stat err=%v", err)
+	}
+	gotAcct, err := os.ReadFile(acctMarker)
+	if err != nil || strings.TrimSpace(string(gotAcct)) != "keep-me@example.com" {
+		t.Fatalf("wrapper-accounts corrupted: err=%v got=%q", err, string(gotAcct))
 	}
 }

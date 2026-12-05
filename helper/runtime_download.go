@@ -35,7 +35,7 @@ const (
 	nativeRuntimeTagFile = ".runtime-tag"
 	// pinnedNativeLiteTag is the verified upstream AMDL-Web/native-lite protocol v2
 	// release pinned for this plugin version (and used as the cache tag marker).
-	pinnedNativeLiteTag = "runtime-02fec7928808"
+	pinnedNativeLiteTag = "runtime-0ac3c62cb78f"
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags

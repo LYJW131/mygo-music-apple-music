@@ -35,13 +35,13 @@ const (
 	nativeRuntimeTagFile = ".runtime-tag"
 	// pinnedNativeLiteTag is the verified upstream AMDL-Web/native-lite protocol v2
 	// release pinned for this plugin version (and used as the cache tag marker).
-	pinnedNativeLiteTag = "runtime-0ac3c62cb78f"
+	pinnedNativeLiteTag = "runtime-328e072ab371"
 )
 
 // runtimeReleaseTag is overridden at build time via -ldflags
-// "-X main.runtimeReleaseTag=v0.4.5" so prereleases and releases download the
+// "-X main.runtimeReleaseTag=v0.4.6" so prereleases and releases download the
 // matching native-runtime archive.
-var runtimeReleaseTag = "v0.4.5"
+var runtimeReleaseTag = "v0.4.6"
 
 type runtimeDownloadProgress struct {
 	Stage       string // "downloading" | "verifying" | "extracting"

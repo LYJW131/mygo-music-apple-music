@@ -61,6 +61,10 @@ and tests amhelper.
   `github.com/AMDL-Web/amcore-go/player` (progressive download, ALAC/AAC-LC/HE-AAC decoding, prefetch, Sound Check,
   volume and sample-rate matching), and `cmd/fakeapple` a test double for a wrapper and Apple's CDN. Decryption,
   HLS, wrapper access and the legacy proxy routes live in `github.com/AMDL-Web/amcore-go` and its `amhelper` package.
+- **`amcore-go` single source of truth**: FairPlay/Widevine DRM, HLS parsing, TTML lyrics, AMP API, wrapper/wrapperhost,
+  fMP4 decrypt/repair, `playback`, `player`, and `activity` belong exclusively in `github.com/AMDL-Web/amcore-go`. Do
+  not duplicate protocol or playback state machines in `helper/`; land cohesive APIs in `amcore-go` first, tag them,
+  and consume released semver tags here (temporary untracked `GOWORK` for simultaneous local edits; `.github/workflows/amcore-sync.yml` keeps tags aligned).
 - Library ahead: `index.ts` wraps every export in `foreground` (`background.ts`), and `warmup.ts` fetches favorites,
   saved albums, stations, recently added and the 20 playlists changed last, one request at a time, pausing while the
   app asks for anything and a second after. Answers are `kept`: a library playlist until its `lastModifiedDate`

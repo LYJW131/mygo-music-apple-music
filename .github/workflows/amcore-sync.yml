@@ -1,0 +1,129 @@
+name: amcore-sync
+
+# Checks AMDL-Web/amcore-go for newer released semver tags (root and nested
+# modules), updates helper/go.mod + helper/go.sum, verifies helper tests, and
+# opens or updates a PR via lyjw131[bot].
+on:
+  schedule:
+    - cron: "29 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amcore-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Mint lyjw131[bot] token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 1
+
+      - uses: ./.github/actions/go
+        with:
+          scope: amcore-sync
+          save: "false"
+
+      - name: Resolve latest amcore-go tags
+        id: tags
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          all_tags=$(gh api --paginate repos/AMDL-Web/amcore-go/tags --jq '.[].name')
+          latest_sub() {
+            printf '%s\n' "$all_tags" | grep -E "^$1/v[0-9]+\.[0-9]+\.[0-9]+$" | sed "s|^$1/||" | sort -V | tail -n 1
+          }
+          root_tag=$(printf '%s\n' "$all_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          act_ver=$(latest_sub activity)
+          pb_ver=$(latest_sub playback)
+          pl_ver=$(latest_sub player)
+          wh_ver=$(latest_sub wrapperhost)
+
+          pkgs=()
+          summary=""
+          for spec in \
+            "github.com/AMDL-Web/amcore-go:$root_tag" \
+            "github.com/AMDL-Web/amcore-go/activity:$act_ver" \
+            "github.com/AMDL-Web/amcore-go/playback:$pb_ver" \
+            "github.com/AMDL-Web/amcore-go/player:$pl_ver" \
+            "github.com/AMDL-Web/amcore-go/wrapperhost:$wh_ver"; do
+            mod="${spec%%:*}"
+            want="${spec#*:}"
+            [ -z "$want" ] && continue
+            cur=$(awk -v m="$mod" '$1 == m { print $2; exit }' helper/go.mod)
+            if [ -n "$cur" ] && [ "$cur" != "$want" ]; then
+              pkgs+=("${mod}@${want}")
+              summary="${summary}- \`${mod}\`: \`${cur}\` -> \`${want}\`"$'\n'
+            fi
+          done
+
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "amcore-go modules already current."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "root_tag=$root_tag" >> "$GITHUB_OUTPUT"
+            echo "pkgs=${pkgs[*]}" >> "$GITHUB_OUTPUT"
+            {
+              echo "summary<<EOF"
+              printf '%s' "$summary"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bump helper/go.mod and verify
+        if: steps.tags.outputs.changed == 'true'
+        working-directory: helper
+        env:
+          PKGS: ${{ steps.tags.outputs.pkgs }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          go get $PKGS
+          go mod tidy
+          go vet ./...
+          go test ./...
+
+      - name: Open or update pull request
+        if: steps.tags.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ROOT_TAG: ${{ steps.tags.outputs.root_tag }}
+          SUMMARY: ${{ steps.tags.outputs.summary }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "No effective diff after go mod tidy."
+            exit 0
+          fi
+          branch="chore/amcore-go-sync"
+          git config user.name 'lyjw131[bot]'
+          git config user.email '5201294+lyjw131[bot]@users.noreply.github.com'
+          git checkout -B "$branch"
+          git add helper/go.mod helper/go.sum
+          title="chore(helper): bump amcore-go to ${ROOT_TAG}"
+          git commit -s -m "$title"
+          git push --force-with-lease origin "$branch"
+          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          body=$(printf 'Automated sync to released `AMDL-Web/amcore-go` semver tags:\n\n%s' "$SUMMARY")
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head "$branch" --title "$title" --body "$body"
+          fi

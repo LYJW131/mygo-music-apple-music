@@ -347,7 +347,7 @@ func TestRuntimeArchiveURLsFallbackForLegacyTags(t *testing.T) {
 		}
 	}
 
-	for _, tag := range []string{"v0.4.4", "v0.4.5"} {
+	for _, tag := range []string{"v0.4.4", "v0.4.5", "v0.4.6"} {
 		runtimeReleaseTag = tag
 		zipURL, _ := runtimeArchiveURLs()
 		wantPrefix := "https://github.com/LYJW131/mygo-music-apple-music/releases/download/" + tag + "/"

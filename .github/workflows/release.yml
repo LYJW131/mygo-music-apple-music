@@ -59,7 +59,7 @@ jobs:
           # Always pin an explicit, real-machine-verified runtime-* tag here rather
           # than pulling latest dynamically so an upstream regression cannot silently
           # break plugin releases.
-          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-0ac3c62cb78f' }}
+          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-328e072ab371' }}
         run: |
           set -euo pipefail
           test -z "$(git ls-files '*.so')"
@@ -81,17 +81,17 @@ jobs:
             asset="native-runtime-${target}.zip"
             gh release download "$TAG" -R "$NATIVE_LITE_REPO" -D dist/release -p "$asset" -p "${asset}.sha256"
           done
-          if [ "$NATIVE_LITE_REPO" = "AMDL-Web/native-lite" ] && [ "$TAG" = "runtime-0ac3c62cb78f" ]; then
+          if [ "$NATIVE_LITE_REPO" = "AMDL-Web/native-lite" ] && [ "$TAG" = "runtime-328e072ab371" ]; then
             (
               cd dist/release
               printf '%s\n' \
-                '4cae4afc3536e487c6bb1fdd50d592fd43142adb6a9709bc7ec35443f3f52a8b  native-runtime-darwin-arm64.zip' \
-                '76c3ca98a4ca829e7d3c15ed7688ec951fb93825d0812abf23baf8acf76cdd3a  native-runtime-linux-amd64.zip' \
-                'd174d690c78c417181473f8f714d27ae01989a92ab617ee99d15ebc2f3bd635b  native-runtime-windows-amd64.zip' |
+                '5ae7ebd8f4711826346501454a99ea5740c78c180798478c9b7c3347d4a7a73f  native-runtime-darwin-arm64.zip' \
+                'bac1f87f3f1a6fd6cceb70f4b8bad0738d69e30743177e0566a2f92c7c61d8b4  native-runtime-linux-amd64.zip' \
+                '20d5c9f7e2e1a1e7b665b880fe8a2162fe98e6726521afd4fc89de10e5cce78b  native-runtime-windows-amd64.zip' |
                 sha256sum --check
-              test "$(stat -c %s native-runtime-darwin-arm64.zip)" = "33039123"
-              test "$(stat -c %s native-runtime-linux-amd64.zip)" = "30538131"
-              test "$(stat -c %s native-runtime-windows-amd64.zip)" = "32337252"
+              test "$(stat -c %s native-runtime-darwin-arm64.zip)" = "33039201"
+              test "$(stat -c %s native-runtime-linux-amd64.zip)" = "30538183"
+              test "$(stat -c %s native-runtime-windows-amd64.zip)" = "32337436"
             )
           fi
       - name: Check the zip

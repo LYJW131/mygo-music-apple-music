@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -159,210 +160,374 @@ func fetchSignInInfo(ctx context.Context, loginURL string) (signInSessionInfo, e
 	return info, nil
 }
 
+type signInCardMode int
+
+const (
+	cardModeForm signInCardMode = iota
+	cardModeExpired
+	cardModeDownload
+	cardModeSignedIn
+)
+
 type signInWindowState struct {
-	mu           sync.Mutex
 	info         signInSessionInfo
 	infoErr      string
-	appleID      string
-	password     string
-	code         string
-	needsCode    bool
-	busy         bool
-	signedIn     bool
-	errText      string
-	codePrompt   string
-	focusedStep  int
-	runtimeReady bool
-	dlActive     bool
-	dlStage      string
-	dlBytes      int64
-	dlTotal      int64
-	dlBps        float64
-	dlErr        string
-	dlCancel     context.CancelFunc
-	win          *mygo.Window
+	appleID      *ui.Signal[string]
+	password     *ui.Signal[string]
+	code         *ui.Signal[string]
+	needsCode    *ui.Signal[bool]
+	busy         *ui.Signal[bool]
+	signedIn     *ui.Signal[bool]
+	errText      *ui.Signal[string]
+	codePrompt   *ui.Signal[string]
+	runtimeReady *ui.Signal[bool]
+	dlActive     *ui.Signal[bool]
+	dlStage      *ui.Signal[string]
+	dlBytes      *ui.Signal[int64]
+	dlTotal      *ui.Signal[int64]
+	dlBps        *ui.Signal[float64]
+	dlErr        *ui.Signal[string]
+
+	mu       sync.Mutex
+	dlCancel context.CancelFunc
+}
+
+func newSignInWindowState(runtimeReady bool, info signInSessionInfo, infoErr string) *signInWindowState {
+	return &signInWindowState{
+		info:         info,
+		infoErr:      infoErr,
+		appleID:      ui.NewSignal(""),
+		password:     ui.NewSignal(""),
+		code:         ui.NewSignal(""),
+		needsCode:    ui.NewSignal(false),
+		busy:         ui.NewSignal(false),
+		signedIn:     ui.NewSignal(false),
+		errText:      ui.NewSignal(""),
+		codePrompt:   ui.NewSignal(""),
+		runtimeReady: ui.NewSignal(runtimeReady),
+		dlActive:     ui.NewSignal(false),
+		dlStage:      ui.NewSignal(""),
+		dlBytes:      ui.NewSignal(int64(0)),
+		dlTotal:      ui.NewSignal(int64(0)),
+		dlBps:        ui.NewSignal(float64(0)),
+		dlErr:        ui.NewSignal(""),
+	}
+}
+
+func (st *signInWindowState) cancelDownload() {
+	st.mu.Lock()
+	cancelFn := st.dlCancel
+	st.mu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
+	}
 }
 
 func formatBytesMB(n int64) string {
 	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
 }
 
+var (
+	signInLightAccent = s.Hex("#d60017")
+	signInDarkAccent  = s.Oklch(0.66, 0.2, 14)
+
+	signInBg       = s.LightDark(s.Hex("#ffffff"), s.Hex("#141416"))
+	signInCardBg   = s.LightDark(s.Hex("#ffffff"), s.Hex("#1c1c1f"))
+	signInText     = s.LightDark(s.Hex("#1d1d1f"), s.Hex("#f5f5f7"))
+	signInMuted    = s.LightDark(s.RGBA(60, 60, 67, 0.65), s.RGBA(235, 235, 245, 0.58))
+	signInHairline = s.LightDark(s.RGBA(0, 0, 0, 0.1), s.RGBA(255, 255, 255, 0.09))
+	signInAccent   = s.LightDark(signInLightAccent, signInDarkAccent)
+)
+
+func signInThemes() (*ui.Theme, *ui.Theme) {
+	white := s.Hex("#ffffff")
+	black := s.Hex("#000000")
+
+	light := ui.LightTheme().WithAccent(signInLightAccent)
+	light.Accent = signInLightAccent
+	light.AccentText = white
+	light.AccentHover = signInLightAccent.MixOklab(black, 0.1)
+	light.AccentPressed = signInLightAccent.MixOklab(black, 0.2)
+
+	dark := ui.DarkTheme().WithAccent(signInDarkAccent)
+	dark.Accent = signInDarkAccent
+	dark.AccentText = white
+	dark.AccentHover = signInDarkAccent.MixOklab(white, 0.15)
+	dark.AccentPressed = signInDarkAccent.MixOklab(black, 0.15)
+
+	return light, dark
+}
+
+func renderSignInView(
+	st *signInWindowState,
+	tr signInStrings,
+	startRuntimeDownload func(),
+	submit func(),
+	quit func(),
+) {
+	c := ui.Current()
+	light, dark := signInThemes()
+	c.SetThemes(light, dark)
+
+	ui.Shortcut(0, ui.KeyEscape, quit)
+
+	cardMode := func() signInCardMode {
+		switch {
+		case st.infoErr != "":
+			return cardModeExpired
+		case !st.runtimeReady.Get():
+			return cardModeDownload
+		case st.signedIn.Get():
+			return cardModeSignedIn
+		default:
+			return cardModeForm
+		}
+	}
+
+	ui.Box().Key("root").Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(signInBg),
+		s.Padding(24, 24, 20, 24),
+	).Children(func() {
+		ui.Column().Key("layout").Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(16)).Children(func() {
+			ui.Column().Key("header").Style(s.Gap(6)).Children(func() {
+				ui.Text(func() string {
+					if !st.runtimeReady.Get() && st.infoErr == "" {
+						return tr.dlHeading
+					}
+					return tr.heading
+				}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(signInText))
+
+				ui.Text(func() string {
+					if !st.runtimeReady.Get() && st.infoErr == "" {
+						return tr.dlSubtitle
+					}
+					return tr.subtitle
+				}).Style(s.FontSize(12.5), s.TextColor(signInMuted), s.LineHeight(1.4))
+			})
+
+			ui.Column().Key("card").Style(
+				s.AlignSelf(s.Stretch),
+				s.Padding(16, 18),
+				s.Gap(12),
+				s.Radius(12),
+				s.Background(signInCardBg),
+				s.BorderWidth(1),
+				s.BorderColor(signInHairline),
+			).Children(func() {
+				ui.DynamicOn(cardMode, func(mode signInCardMode) {
+					switch mode {
+					case cardModeExpired:
+						ui.Text(st.infoErr).Style(s.FontSize(13), s.TextColor(signInAccent), s.LineHeight(1.45))
+						ui.Button(tr.cancelBtn).Key("close-expired").OnClick(quit)
+
+					case cardModeDownload:
+						ui.Text(func() string {
+							switch st.dlStage.Get() {
+							case "downloading":
+								if st.dlBytes.Get() > 0 {
+									return tr.dlDownloading
+								}
+							case "verifying":
+								return tr.dlVerifying
+							case "extracting":
+								return tr.dlExtracting
+							}
+							return tr.dlConnecting
+						}).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(signInText))
+
+						dlFrac := ui.NewMemo(func() float64 {
+							stage := st.dlStage.Get()
+							if stage == "verifying" || stage == "extracting" {
+								return 1
+							}
+							total := st.dlTotal.Get()
+							if total <= 0 {
+								return 0
+							}
+							frac := float64(st.dlBytes.Get()) / float64(total)
+							if frac < 0 {
+								return 0
+							}
+							if frac > 1 {
+								return 1
+							}
+							return frac
+						})
+
+						const trackW float32 = 336
+						dlFillW := ui.NewMemo(func() float32 {
+							fillW := trackW * float32(dlFrac.Get())
+							if st.dlActive.Get() && st.dlTotal.Get() <= 0 && st.dlStage.Get() == "downloading" {
+								return trackW * 0.12
+							}
+							return fillW
+						})
+
+						ui.Box().Key("dl-track").Style(
+							s.Width(trackW),
+							s.Height(8),
+							s.Radius(4),
+							s.Background(signInHairline),
+						).Children(func() {
+							ui.Show(func() bool { return dlFillW.Get() > 0 }, func() {
+								ui.Box().Key("dl-fill").Style(
+									s.Width(dlFillW),
+									s.Height(8),
+									s.Radius(4),
+									s.Background(signInAccent),
+								)
+							})
+						})
+
+						dlDetail := ui.NewMemo(func() string {
+							total := st.dlTotal.Get()
+							dlBytes := st.dlBytes.Get()
+							switch {
+							case total > 0:
+								pct := int(dlFrac.Get()*100 + 0.5)
+								detail := fmt.Sprintf("%s / %s · %d%%", formatBytesMB(dlBytes), formatBytesMB(total), pct)
+								if st.dlStage.Get() == "downloading" {
+									if bps := st.dlBps.Get(); bps > 0 {
+										detail += fmt.Sprintf(" · %.1f MB/s", bps/(1024*1024))
+									}
+								}
+								return detail
+							case dlBytes > 0:
+								return formatBytesMB(dlBytes)
+							default:
+								return ""
+							}
+						})
+
+						ui.Show(func() bool { return dlDetail.Get() != "" }, func() {
+							ui.Text(dlDetail).Style(s.FontSize(12), s.TextColor(signInMuted))
+						})
+						ui.Show(func() bool { return st.dlErr.Get() != "" }, func() {
+							ui.Text(st.dlErr).Style(s.FontSize(12), s.TextColor(signInAccent), s.LineHeight(1.4))
+						})
+
+						ui.Row().Key("dl-actions").Style(s.Gap(10), s.Align(s.Center), s.Margin(4, 0, 0, 0)).Children(func() {
+							ui.Show(func() bool { return st.dlErr.Get() != "" && !st.dlActive.Get() }, func() {
+								ui.PrimaryButton(tr.dlRetryBtn).Key("dl-retry").Style(s.Grow(1)).OnClick(startRuntimeDownload)
+							})
+							ui.Button(tr.cancelBtn).Key("dl-cancel").OnClick(func() {
+								st.cancelDownload()
+								quit()
+							})
+						})
+
+					case cardModeSignedIn:
+						ui.Text(tr.signedInText).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(signInText))
+
+					default:
+						ready := ui.NewMemo(func() bool {
+							if strings.TrimSpace(st.appleID.Get()) == "" || st.password.Get() == "" {
+								return false
+							}
+							if st.needsCode.Get() && strings.TrimSpace(st.code.Get()) == "" {
+								return false
+							}
+							return true
+						})
+
+						submitIfReady := func() {
+							if !st.busy.Peek() && ready.Peek() {
+								submit()
+							}
+						}
+
+						ui.Show(func() bool { return !st.needsCode.Get() }, func() {
+							ui.Column().Key("apple-id-field").Style(s.Gap(4)).Children(func() {
+								ui.Text(tr.appleIDLabel).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(signInMuted))
+								ui.TextInput(st.appleID).
+									OnSubmit(submitIfReady).
+									Key("apple-id").
+									Label(tr.appleIDLabel).
+									Style(s.FontSize(13)).
+									AutoFocus()
+							})
+							ui.Column().Key("password-field").Style(s.Gap(4)).Children(func() {
+								ui.Text(tr.passwordLabel).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(signInMuted))
+								ui.TextInput(st.password).
+									Password(true).
+									OnSubmit(submitIfReady).
+									Key("password").
+									Label(tr.passwordLabel).
+									Style(s.FontSize(13))
+							})
+						}, func() {
+							ui.Text(func() string {
+								if p := st.codePrompt.Get(); p != "" {
+									return p
+								}
+								return tr.codeHint
+							}).Style(s.FontSize(12.5), s.TextColor(signInMuted), s.LineHeight(1.4))
+							ui.Column().Key("code-field").Style(s.Gap(4)).Children(func() {
+								ui.Text(tr.codeLabel).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(signInMuted))
+								ui.TextInput(st.code).
+									OnSubmit(submitIfReady).
+									Key("code").
+									Label(tr.codeLabel).
+									Style(s.FontSize(14)).
+									AutoFocus()
+							})
+						})
+
+						ui.Show(func() bool { return st.errText.Get() != "" }, func() {
+							ui.Text(st.errText).Style(s.FontSize(12), s.TextColor(signInAccent), s.LineHeight(1.4))
+						})
+
+						btnLabel := func() string {
+							needsCode := st.needsCode.Get()
+							if st.busy.Get() {
+								if needsCode {
+									return tr.verifyingBtn
+								}
+								return tr.signingInBtn
+							}
+							if needsCode {
+								return tr.verifyBtn
+							}
+							return tr.signInBtn
+						}
+
+						ui.Row().Key("actions").Style(s.Gap(10), s.Align(s.Center), s.Margin(4, 0, 0, 0)).Children(func() {
+							ui.Show(st.needsCode, func() {
+								ui.Button(tr.backBtn).Key("back").Disabled(st.busy).OnClick(func() {
+									st.needsCode.Set(false)
+									st.code.Set("")
+									st.errText.Set("")
+								})
+							})
+							ui.PrimaryButton(btnLabel).
+								Key("submit").
+								Disabled(func() bool { return st.busy.Get() || !ready.Get() }).
+								Style(s.Grow(1)).
+								OnClick(submit)
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
 func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int {
 	tr := signInStringsFor(lang)
 	needsRuntime := strings.TrimSpace(dataDir) != "" && !nativeRuntimeInstalled(dataDir, pluginDir)
-	st := &signInWindowState{
-		focusedStep:  0,
-		runtimeReady: !needsRuntime,
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	info, err := fetchSignInInfo(ctx, loginURL)
 	cancel()
+	infoErr := ""
 	if err != nil {
-		st.infoErr = tr.expiredText
-	} else {
-		st.info = info
+		infoErr = tr.expiredText
 	}
 
-	var startRuntimeDownload func()
-	startRuntimeDownload = func() {
-		st.mu.Lock()
-		if st.runtimeReady || st.dlActive {
-			st.mu.Unlock()
-			return
-		}
-		dlCtx, dlCancel := context.WithCancel(context.Background())
-		st.dlActive = true
-		st.dlStage = "downloading"
-		st.dlBytes = 0
-		st.dlTotal = 0
-		st.dlBps = 0
-		st.dlErr = ""
-		st.dlCancel = dlCancel
-		win := st.win
-		st.mu.Unlock()
-		if win != nil {
-			win.Invalidate()
-		}
-
-		go func() {
-			err := downloadAndInstallNativeRuntime(dlCtx, dataDir, func(p runtimeDownloadProgress) {
-				mygo.RunOnMain(func() {
-					st.mu.Lock()
-					st.dlStage = p.Stage
-					st.dlBytes = p.Downloaded
-					st.dlTotal = p.Total
-					st.dlBps = p.BytesPerSec
-					w := st.win
-					st.mu.Unlock()
-					if w != nil {
-						w.Invalidate()
-					}
-				})
-			})
-			dlCancel()
-			mygo.RunOnMain(func() {
-				st.mu.Lock()
-				st.dlActive = false
-				st.dlCancel = nil
-				if err == nil {
-					st.runtimeReady = true
-					st.dlErr = ""
-				} else if !errors.Is(err, context.Canceled) {
-					st.dlErr = err.Error()
-				}
-				w := st.win
-				st.mu.Unlock()
-				if w != nil {
-					w.Invalidate()
-				}
-			})
-		}()
-	}
-
-	if needsRuntime && st.infoErr == "" {
-		startRuntimeDownload()
-	}
-
+	st := newSignInWindowState(!needsRuntime, info, infoErr)
 	submitClient := &http.Client{Timeout: 120 * time.Second}
-
-	submit := func() {
-		st.mu.Lock()
-		if st.busy || st.signedIn || st.infoErr != "" {
-			st.mu.Unlock()
-			return
-		}
-		appleID := strings.TrimSpace(st.appleID)
-		password := st.password
-		code := strings.TrimSpace(st.code)
-		needsCode := st.needsCode
-		info := st.info
-		if appleID == "" || password == "" {
-			st.errText = tr.missingCredsErr
-			st.mu.Unlock()
-			return
-		}
-		if needsCode && code == "" {
-			st.errText = tr.missingCodeErr
-			st.mu.Unlock()
-			return
-		}
-		st.busy = true
-		st.errText = ""
-		st.mu.Unlock()
-
-		go func() {
-			payload := map[string]string{
-				"sessionId": info.SessionID,
-				"csrf":      info.CSRF,
-				"username":  appleID,
-				"password":  password,
-			}
-			if needsCode {
-				payload["code"] = code
-			}
-			raw, _ := json.Marshal(payload)
-			req, rerr := http.NewRequest(http.MethodPost, info.SubmitURL, bytes.NewReader(raw))
-			if rerr != nil {
-				mygo.RunOnMain(func() {
-					st.mu.Lock()
-					st.busy = false
-					st.errText = tr.networkErr
-					st.mu.Unlock()
-					if st.win != nil {
-						st.win.Invalidate()
-					}
-				})
-				return
-			}
-			req.Header.Set("Content-Type", "application/json")
-			resp, derr := submitClient.Do(req)
-			var rep signInSubmitReply
-			if derr != nil {
-				rep = signInSubmitReply{Status: "error", Message: tr.networkErr}
-			} else {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-				_ = resp.Body.Close()
-				if json.Unmarshal(body, &rep) != nil || rep.Status == "" {
-					rep = signInSubmitReply{Status: "error", Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
-				}
-			}
-
-			mygo.RunOnMain(func() {
-				st.mu.Lock()
-				st.busy = false
-				switch rep.Status {
-				case "ok":
-					st.signedIn = true
-					st.errText = ""
-				case "2fa":
-					st.needsCode = true
-					st.code = ""
-					st.errText = ""
-					st.codePrompt = tr.codeHint
-				default:
-					st.errText = rep.Message
-					if st.errText == "" {
-						st.errText = tr.networkErr
-					}
-				}
-				shouldQuit := st.signedIn
-				win := st.win
-				st.mu.Unlock()
-				if win != nil {
-					win.Invalidate()
-				}
-				if shouldQuit {
-					go func() {
-						time.Sleep(350 * time.Millisecond)
-						mygo.RunOnMain(func() {
-							mygo.App.Quit()
-						})
-					}()
-				}
-			})
-		}()
-	}
 
 	mygo.App.SetName(tr.windowTitle)
 	mygo.App.WhenReady(func() {
@@ -373,248 +538,152 @@ func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int 
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		}
 
-		win := mygo.NewWindow(mygo.WindowOptions{
+		var win *mygo.Window
+
+		startRuntimeDownload := func() {
+			if st.runtimeReady.Peek() || st.dlActive.Peek() {
+				return
+			}
+			dlCtx, dlCancel := context.WithCancel(context.Background())
+			st.mu.Lock()
+			st.dlCancel = dlCancel
+			st.mu.Unlock()
+			st.dlActive.Set(true)
+			st.dlStage.Set("downloading")
+			st.dlBytes.Set(0)
+			st.dlTotal.Set(0)
+			st.dlBps.Set(0)
+			st.dlErr.Set("")
+
+			go func() {
+				err := downloadAndInstallNativeRuntime(dlCtx, dataDir, func(p runtimeDownloadProgress) {
+					win.Update(func() {
+						st.dlStage.Set(p.Stage)
+						st.dlBytes.Set(p.Downloaded)
+						st.dlTotal.Set(p.Total)
+						st.dlBps.Set(p.BytesPerSec)
+					})
+				})
+				dlCancel()
+				win.Update(func() {
+					st.mu.Lock()
+					st.dlCancel = nil
+					st.mu.Unlock()
+					st.dlActive.Set(false)
+					if err == nil {
+						st.runtimeReady.Set(true)
+						st.dlErr.Set("")
+					} else if !errors.Is(err, context.Canceled) {
+						st.dlErr.Set(err.Error())
+					}
+				})
+			}()
+		}
+
+		submit := func() {
+			if st.busy.Peek() || st.signedIn.Peek() || st.infoErr != "" {
+				return
+			}
+			appleID := strings.TrimSpace(st.appleID.Peek())
+			password := st.password.Peek()
+			code := strings.TrimSpace(st.code.Peek())
+			needsCode := st.needsCode.Peek()
+			if appleID == "" || password == "" {
+				st.errText.Set(tr.missingCredsErr)
+				return
+			}
+			if needsCode && code == "" {
+				st.errText.Set(tr.missingCodeErr)
+				return
+			}
+			st.busy.Set(true)
+			st.errText.Set("")
+
+			go func() {
+				payload := map[string]string{
+					"sessionId": st.info.SessionID,
+					"csrf":      st.info.CSRF,
+					"username":  appleID,
+					"password":  password,
+				}
+				if needsCode {
+					payload["code"] = code
+				}
+				raw, _ := json.Marshal(payload)
+				req, rerr := http.NewRequest(http.MethodPost, st.info.SubmitURL, bytes.NewReader(raw))
+				if rerr != nil {
+					win.Update(func() {
+						st.busy.Set(false)
+						st.errText.Set(tr.networkErr)
+					})
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				resp, derr := submitClient.Do(req)
+				var rep signInSubmitReply
+				if derr != nil {
+					rep = signInSubmitReply{Status: "error", Message: tr.networkErr}
+				} else {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+					_ = resp.Body.Close()
+					if json.Unmarshal(body, &rep) != nil || rep.Status == "" {
+						rep = signInSubmitReply{Status: "error", Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+					}
+				}
+
+				win.Update(func() {
+					st.busy.Set(false)
+					switch rep.Status {
+					case "ok":
+						st.signedIn.Set(true)
+						st.errText.Set("")
+					case "2fa":
+						st.needsCode.Set(true)
+						st.code.Set("")
+						st.errText.Set("")
+						st.codePrompt.Set(tr.codeHint)
+					default:
+						msg := rep.Message
+						if msg == "" {
+							msg = tr.networkErr
+						}
+						st.errText.Set(msg)
+					}
+					if st.signedIn.Peek() {
+						go func() {
+							time.Sleep(350 * time.Millisecond)
+							mygo.RunOnMain(func() {
+								mygo.App.Quit()
+							})
+						}()
+					}
+				})
+			}()
+		}
+
+		quit := func() {
+			st.cancelDownload()
+			mygo.App.Quit()
+		}
+
+		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           tr.windowTitle,
 			Width:           420,
 			Height:          360,
 			MinWidth:        380,
 			MinHeight:       320,
 			BackgroundColor: "light-dark(#ffffff, #141416)",
-			Content: ui.View(func(c *ui.Context) {
-				t := c.Theme()
-				dark := t.Dark
-				bg := ui.Hex("#ffffff")
-				cardBg := ui.Hex("#ffffff")
-				textCol := ui.Hex("#1d1d1f")
-				muted := ui.RGBA(60, 60, 67, 0.65)
-				hairline := ui.RGBA(0, 0, 0, 0.1)
-				accent := ui.Hex("#d60017")
-				if dark {
-					bg = ui.Hex("#141416")
-					cardBg = ui.Hex("#1c1c1f")
-					textCol = ui.Hex("#f5f5f7")
-					muted = ui.RGBA(235, 235, 245, 0.58)
-					hairline = ui.RGBA(255, 255, 255, 0.09)
-					accent = ui.Oklch(0.66, 0.2, 14)
-				}
-				t.Accent = accent
-				t.AccentText = ui.Hex("#ffffff")
-				if dark {
-					t.AccentHover = accent.MixOklab(ui.Hex("#ffffff"), 0.15)
-					t.AccentPressed = accent.MixOklab(ui.Hex("#000000"), 0.15)
-				} else {
-					t.AccentHover = accent.MixOklab(ui.Hex("#000000"), 0.1)
-					t.AccentPressed = accent.MixOklab(ui.Hex("#000000"), 0.2)
-				}
-
-				c.OnShortcut(0, ui.KeyEscape, func() {
-					mygo.App.Quit()
-				})
-
-				st.mu.Lock()
-				infoErr := st.infoErr
-				needsCode := st.needsCode
-				busy := st.busy
-				signedIn := st.signedIn
-				errText := st.errText
-				codePrompt := st.codePrompt
-				runtimeReady := st.runtimeReady
-				dlActive := st.dlActive
-				dlStage := st.dlStage
-				dlBytes := st.dlBytes
-				dlTotal := st.dlTotal
-				dlBps := st.dlBps
-				dlErr := st.dlErr
-				st.mu.Unlock()
-
-				heading := tr.heading
-				subtitle := tr.subtitle
-				if !runtimeReady && infoErr == "" {
-					heading = tr.dlHeading
-					subtitle = tr.dlSubtitle
-				}
-
-				ui.Box(c.Key("root")).Fill().Background(bg).Padding(24, 24, 20, 24).Children(func() {
-					ui.Column(c.Key("layout")).Fill().Gap(16).Children(func() {
-						ui.Column(c.Key("header")).Gap(6).Children(func() {
-							ui.Text(c, heading).FontSize(20).FontWeight(700).TextColor(textCol)
-							ui.Text(c, subtitle).FontSize(12.5).TextColor(muted).LineHeight(1.4)
-						})
-
-						ui.Column(c.Key("card")).AlignSelf(ui.Stretch).Padding(16, 18).Gap(12).
-							Radius(12).Background(cardBg).Border(1, hairline).Children(func() {
-							switch {
-							case infoErr != "":
-								ui.Text(c, infoErr).FontSize(13).TextColor(accent).LineHeight(1.45)
-								if ui.Button(c.Key("close-expired"), tr.cancelBtn).Clicked() {
-									mygo.App.Quit()
-								}
-
-							case !runtimeReady:
-								stageLabel := tr.dlConnecting
-								switch dlStage {
-								case "downloading":
-									if dlBytes > 0 {
-										stageLabel = tr.dlDownloading
-									}
-								case "verifying":
-									stageLabel = tr.dlVerifying
-								case "extracting":
-									stageLabel = tr.dlExtracting
-								}
-								ui.Text(c, stageLabel).FontSize(13.5).FontWeight(500).TextColor(textCol)
-
-								var frac float64
-								switch {
-								case dlStage == "verifying" || dlStage == "extracting":
-									frac = 1
-								case dlTotal > 0:
-									frac = float64(dlBytes) / float64(dlTotal)
-									if frac < 0 {
-										frac = 0
-									} else if frac > 1 {
-										frac = 1
-									}
-								}
-								const trackW float32 = 336
-								fillW := trackW * float32(frac)
-								if dlActive && dlTotal <= 0 && dlStage == "downloading" {
-									fillW = trackW * 0.12
-								}
-								ui.Box(c.Key("dl-track")).Width(trackW).Height(8).Radius(4).Background(hairline).Children(func() {
-									if fillW > 0 {
-										ui.Box(c.Key("dl-fill")).Width(fillW).Height(8).Radius(4).Background(accent)
-									}
-								})
-
-								var detail string
-								switch {
-								case dlTotal > 0:
-									pct := int(frac*100 + 0.5)
-									detail = fmt.Sprintf("%s / %s · %d%%", formatBytesMB(dlBytes), formatBytesMB(dlTotal), pct)
-									if dlStage == "downloading" && dlBps > 0 {
-										detail += fmt.Sprintf(" · %.1f MB/s", dlBps/(1024*1024))
-									}
-								case dlBytes > 0:
-									detail = formatBytesMB(dlBytes)
-								}
-								if detail != "" {
-									ui.Text(c, detail).FontSize(12).TextColor(muted)
-								}
-								if dlErr != "" {
-									ui.Text(c, dlErr).FontSize(12).TextColor(accent).LineHeight(1.4)
-								}
-
-								ui.Row(c.Key("dl-actions")).Gap(10).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
-									if dlErr != "" && !dlActive {
-										if ui.PrimaryButton(c.Key("dl-retry"), tr.dlRetryBtn).Grow(1).Clicked() {
-											startRuntimeDownload()
-										}
-									}
-									if ui.Button(c.Key("dl-cancel"), tr.cancelBtn).Clicked() {
-										st.mu.Lock()
-										cancelFn := st.dlCancel
-										st.mu.Unlock()
-										if cancelFn != nil {
-											cancelFn()
-										}
-										mygo.App.Quit()
-									}
-								})
-
-							case signedIn:
-								ui.Text(c, tr.signedInText).FontSize(13.5).FontWeight(500).TextColor(textCol)
-
-							default:
-								submitted := false
-								if !needsCode {
-									ui.Column(c.Key("apple-id-field")).Gap(4).Children(func() {
-										ui.Text(c, tr.appleIDLabel).FontSize(12).FontWeight(500).TextColor(muted)
-										in := ui.TextInput(c.Key("apple-id"), &st.appleID).
-											Label(tr.appleIDLabel).
-											FontSize(13).
-											AutoFocus()
-										if in.Submitted() {
-											submitted = true
-										}
-									})
-									ui.Column(c.Key("password-field")).Gap(4).Children(func() {
-										ui.Text(c, tr.passwordLabel).FontSize(12).FontWeight(500).TextColor(muted)
-										in := ui.TextInput(c.Key("password"), &st.password).
-											Label(tr.passwordLabel).
-											FontSize(13).
-											Password()
-										if in.Submitted() {
-											submitted = true
-										}
-									})
-								} else {
-									if codePrompt == "" {
-										codePrompt = tr.codeHint
-									}
-									ui.Text(c, codePrompt).FontSize(12.5).TextColor(muted).LineHeight(1.4)
-									ui.Column(c.Key("code-field")).Gap(4).Children(func() {
-										ui.Text(c, tr.codeLabel).FontSize(12).FontWeight(500).TextColor(muted)
-										in := ui.TextInput(c.Key("code"), &st.code).
-											Label(tr.codeLabel).
-											FontSize(14).
-											AutoFocus()
-										if in.Submitted() {
-											submitted = true
-										}
-									})
-								}
-
-								if errText != "" {
-									ui.Text(c, errText).FontSize(12).TextColor(accent).LineHeight(1.4)
-								}
-
-								btnLabel := tr.signInBtn
-								if needsCode {
-									btnLabel = tr.verifyBtn
-								}
-								if busy {
-									if needsCode {
-										btnLabel = tr.verifyingBtn
-									} else {
-										btnLabel = tr.signingInBtn
-									}
-								}
-								ready := strings.TrimSpace(st.appleID) != "" && st.password != "" && (!needsCode || strings.TrimSpace(st.code) != "")
-
-								ui.Row(c.Key("actions")).Gap(10).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
-									if needsCode {
-										if ui.Button(c.Key("back"), tr.backBtn).Disabled(busy).Clicked() {
-											st.mu.Lock()
-											st.needsCode = false
-											st.code = ""
-											st.errText = ""
-											st.mu.Unlock()
-										}
-									}
-									primary := ui.PrimaryButton(c.Key("submit"), btnLabel).Disabled(busy || !ready).Grow(1)
-									if primary.Clicked() || (submitted && !busy && ready) {
-										submit()
-									}
-								})
-							}
-						})
-					})
-				})
+			Content: ui.View(func() {
+				renderSignInView(st, tr, startRuntimeDownload, submit, quit)
 			}),
 		})
-		st.mu.Lock()
-		st.win = win
-		st.mu.Unlock()
 		win.OnClose(func(*mygo.CloseEvent) {
-			st.mu.Lock()
-			cancelFn := st.dlCancel
-			st.mu.Unlock()
-			if cancelFn != nil {
-				cancelFn()
-			}
+			st.cancelDownload()
 			mygo.App.Quit()
 		})
+		if needsRuntime && st.infoErr == "" {
+			startRuntimeDownload()
+		}
 		win.Show()
 		win.Focus()
 		if shotPath := strings.TrimSpace(os.Getenv("AMHELPER_SIGNIN_SHOT")); shotPath != "" {

@@ -7,11 +7,6 @@ on:
   # Release runs it too, and publishes only when it passes.
   workflow_call:
     inputs:
-      release_tag:
-        description: Optional release tag stamped into amhelper during package
-        required: false
-        type: string
-        default: ""
       upload_release:
         description: Upload dist/release zips for the Release workflow to reuse
         required: false
@@ -77,7 +72,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              README.md|README.zh-CN.md|CLAUDE.md|CHANGELOG.md|docs/*)
+              README.md|README.en.md|CLAUDE.md|CHANGELOG.md|docs/*)
                 ;;
               *)
                 code=true
@@ -99,9 +94,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # amhelper, the lossless helper, is Go. Use a dedicated 'check' GOCACHE
-      # scope so e2e (linux-amd64) never clobbers the 6-platform cross-build
-      # cache, and write caches only on main pushes.
+      # amhelper is pure Go (CGO_ENABLED=0). Use a dedicated 'check' GOCACHE
+      # scope so e2e never clobbers the 6-platform cross-build cache, and write
+      # caches only on main pushes.
       - uses: ./.github/actions/go
         if: needs.changes.outputs.code == 'true'
         with:
@@ -115,11 +110,9 @@ jobs:
       - name: Format check (docs-only)
         if: needs.changes.outputs.code != 'true'
         run: npm run format:check
-      # Types, formatting, the tests that don't ask Apple, and the zip.
+      # Types, formatting, offline JS & Go tests, and all 6 platform zips.
       - name: Check and package
         if: needs.changes.outputs.code == 'true'
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
         run: npm run check
       - name: Check for tracked-file changes
         if: needs.changes.outputs.code == 'true'
@@ -132,10 +125,9 @@ jobs:
           path: dist/release/
           retention-days: 1
 
-  # The plugin played end to end on every platform a release ships amhelper
-  # for, each on its own machine: MyGo Music's plugin host and player (its
-  # minAppVersion and newest release), amhelper built there, and
-  # cmd/fakeapple for Apple, so no account (scripts/e2e.ts).
+  # The plugin played end to end on desktop platforms, each on its own machine:
+  # MyGo Music's plugin host and player (minAppVersion and newest release),
+  # amhelper built there, and cmd/fakeapple for Apple, so no account (scripts/e2e.ts).
   e2e:
     needs: changes
     if: needs.changes.outputs.code == 'true'

@@ -1,8 +1,8 @@
 name: amcore-sync
 
-# Checks AMDL-Web/amcore-go for newer released semver tags (root and nested
-# modules), updates helper/go.mod + helper/go.sum, verifies helper tests, and
-# opens or updates a PR via lyjw131[bot].
+# Checks SyngUp/amcore-hiro-go for newer released semver tags (root and nested
+# player module), updates helper/go.mod + helper/go.sum, verifies helper tests,
+# and opens or updates a PR via lyjw131[bot].
 on:
   schedule:
     - cron: "29 4 * * 1"
@@ -39,30 +39,24 @@ jobs:
           scope: amcore-sync
           save: "false"
 
-      - name: Resolve latest amcore-go tags
+      - name: Resolve latest amcore-hiro-go tags
         id: tags
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
-          all_tags=$(gh api --paginate repos/AMDL-Web/amcore-go/tags --jq '.[].name')
+          all_tags=$(gh api --paginate repos/SyngUp/amcore-hiro-go/tags --jq '.[].name')
           latest_sub() {
             printf '%s\n' "$all_tags" | grep -E "^$1/v[0-9]+\.[0-9]+\.[0-9]+$" | sed "s|^$1/||" | sort -V | tail -n 1
           }
           root_tag=$(printf '%s\n' "$all_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-          act_ver=$(latest_sub activity)
-          pb_ver=$(latest_sub playback)
           pl_ver=$(latest_sub player)
-          wh_ver=$(latest_sub wrapperhost)
 
           pkgs=()
           summary=""
           for spec in \
-            "github.com/AMDL-Web/amcore-go:$root_tag" \
-            "github.com/AMDL-Web/amcore-go/activity:$act_ver" \
-            "github.com/AMDL-Web/amcore-go/playback:$pb_ver" \
-            "github.com/AMDL-Web/amcore-go/player:$pl_ver" \
-            "github.com/AMDL-Web/amcore-go/wrapperhost:$wh_ver"; do
+            "github.com/SyngUp/amcore-hiro-go:$root_tag" \
+            "github.com/SyngUp/amcore-hiro-go/player:$pl_ver"; do
             mod="${spec%%:*}"
             want="${spec#*:}"
             [ -z "$want" ] && continue
@@ -75,7 +69,7 @@ jobs:
 
           if [ "${#pkgs[@]}" -eq 0 ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "amcore-go modules already current."
+            echo "amcore-hiro-go modules already current."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "root_tag=$root_tag" >> "$GITHUB_OUTPUT"
@@ -97,8 +91,8 @@ jobs:
           # shellcheck disable=SC2086
           go get $PKGS
           go mod tidy
-          go vet ./...
-          go test ./...
+          CGO_ENABLED=0 go vet ./...
+          go test -race ./...
 
       - name: Open or update pull request
         if: steps.tags.outputs.changed == 'true'
@@ -112,16 +106,16 @@ jobs:
             echo "No effective diff after go mod tidy."
             exit 0
           fi
-          branch="chore/amcore-go-sync"
+          branch="chore/amcore-hiro-go-sync"
           git config user.name 'lyjw131[bot]'
           git config user.email '5201294+lyjw131[bot]@users.noreply.github.com'
           git checkout -B "$branch"
           git add helper/go.mod helper/go.sum
-          title="chore(helper): bump amcore-go to ${ROOT_TAG}"
+          title="chore(helper): bump amcore-hiro-go to ${ROOT_TAG}"
           git commit -s -m "$title"
           git push --force-with-lease origin "$branch"
           existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
-          body=$(printf 'Automated sync to released `AMDL-Web/amcore-go` semver tags:\n\n%s' "$SUMMARY")
+          body=$(printf 'Automated sync to released `SyngUp/amcore-hiro-go` semver tags:\n\n%s' "$SUMMARY")
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --title "$title" --body "$body"
           else

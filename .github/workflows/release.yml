@@ -1,8 +1,8 @@
 name: Release
 
 # Pushing a tag v<version> releases that commit: it has to be on main and the
-# version has to be plugin.json's. The release carries the zip MyGo Music
-# installs, and the app offers it as an update.
+# version has to be plugin.json's. The release carries pure-Go amhelper zips
+# for all 6 desktop platforms plus the platform-independent zip.
 on:
   push:
     tags: ["v*"]
@@ -15,12 +15,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The checks, the plugin played on every platform it ships for, and the
-  # release zips built once with RELEASE_TAG stamped into amhelper.
   ci:
     uses: ./.github/workflows/ci.yml
     with:
-      release_tag: ${{ github.ref_name }}
       upload_release: true
 
   release:
@@ -52,69 +49,24 @@ jobs:
         with:
           name: release-zips
           path: dist/release
-      - name: Fetch prebuilt native-runtime archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NATIVE_LITE_REPO: ${{ vars.NATIVE_LITE_REPO || 'AMDL-Web/native-lite' }}
-          # Always pin an explicit, real-machine-verified runtime-* tag here rather
-          # than pulling latest dynamically so an upstream regression cannot silently
-          # break plugin releases.
-          NATIVE_LITE_TAG: ${{ vars.NATIVE_LITE_RELEASE_TAG || 'runtime-328e072ab371' }}
-        run: |
-          set -euo pipefail
-          test -z "$(git ls-files '*.so')"
-          TAG="$NATIVE_LITE_TAG"
-          if [ -z "$TAG" ]; then
-            echo "::error::NATIVE_LITE_TAG must be pinned to a verified runtime-* release"
-            exit 1
-          fi
-          echo "Using $NATIVE_LITE_REPO release $TAG"
-          manifest=$(mktemp)
-          trap 'rm -f "$manifest"' EXIT
-          gh release download "$TAG" -R "$NATIVE_LITE_REPO" -p "manifest.json" --clobber -O "$manifest"
-          proto=$(jq -r '.protocol_version // empty' "$manifest")
-          if [ "$proto" != "2" ]; then
-            echo "::error::$NATIVE_LITE_REPO $TAG has protocol_version=${proto:-missing}, expected 2"
-            exit 1
-          fi
-          for target in darwin-arm64 linux-amd64 windows-amd64; do
-            asset="native-runtime-${target}.zip"
-            gh release download "$TAG" -R "$NATIVE_LITE_REPO" -D dist/release -p "$asset" -p "${asset}.sha256"
-          done
-          if [ "$NATIVE_LITE_REPO" = "AMDL-Web/native-lite" ] && [ "$TAG" = "runtime-328e072ab371" ]; then
-            (
-              cd dist/release
-              printf '%s\n' \
-                '5ae7ebd8f4711826346501454a99ea5740c78c180798478c9b7c3347d4a7a73f  native-runtime-darwin-arm64.zip' \
-                'bac1f87f3f1a6fd6cceb70f4b8bad0738d69e30743177e0566a2f92c7c61d8b4  native-runtime-linux-amd64.zip' \
-                '20d5c9f7e2e1a1e7b665b880fe8a2162fe98e6726521afd4fc89de10e5cce78b  native-runtime-windows-amd64.zip' |
-                sha256sum --check
-              test "$(stat -c %s native-runtime-darwin-arm64.zip)" = "33039201"
-              test "$(stat -c %s native-runtime-linux-amd64.zip)" = "30538183"
-              test "$(stat -c %s native-runtime-windows-amd64.zip)" = "32337436"
-            )
-          fi
-      - name: Check the zip
+      - name: Check the zips
         working-directory: dist/release
         run: |
           set -euo pipefail
           sha256sum --check ./*.sha256
-          for zip in mygo-music-apple-music-v*-darwin-arm64.zip mygo-music-apple-music-v*-linux-amd64.zip; do
+          for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            zip=$(echo mygo-music-apple-music-v*-"${target}".zip)
             listing=$(unzip -Z "$zip")
             if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* bin/amhelper$"; then
               echo "$zip: bin/amhelper is missing executable permission (-rwxr-xr-x)" >&2
               exit 1
             fi
-            if echo "$listing" | grep -q "native-runtime/"; then
-              echo "$zip: should not embed native-runtime/ (shipped as separate archive)" >&2
-              exit 1
-            fi
           done
-          for zip in native-runtime-darwin-arm64.zip native-runtime-linux-amd64.zip; do
+          for target in windows-amd64 windows-arm64; do
+            zip=$(echo mygo-music-apple-music-v*-"${target}".zip)
             listing=$(unzip -Z "$zip")
-            if ! echo "$listing" | grep -qE "^-rwxr-xr-x .* native-runtime/native-lite-server$"; then
-              echo "$zip: native-runtime/native-lite-server is missing executable permission (-rwxr-xr-x)" >&2
-              echo "$listing" | grep -E "native-lite-server$" >&2 || true
+            if ! echo "$listing" | grep -qE " bin/amhelper\.exe$"; then
+              echo "$zip: bin/amhelper.exe is missing" >&2
               exit 1
             fi
           done
@@ -122,10 +74,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # GitHub's notes list the pull requests merged since the last release.
-        # A release of commits pushed straight to main has none, and said
-        # nothing of what changed: its notes are then those commits, each
-        # with what it says of itself.
         run: |
           prev=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body > notes.md

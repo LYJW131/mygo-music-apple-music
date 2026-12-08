@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +37,65 @@ type coverRegisterItem struct {
 	Cookies string `json:"cookies,omitempty"`
 }
 
+// coverServer lazily binds a minimal 127.0.0.1 HTTP server solely for private
+// blobstore playlist covers requested by MyGo Music's UI. Audio playback never
+// uses this listener; it stays closed until coverRegister or cover is called.
+type coverServer struct {
+	srv    *http.Server
+	base   string
+	port   int
+	secret string
+}
+
+func (s *remoteServer) ensureCoverServer() (string, error) {
+	s.coverMu.Lock()
+	if s.coverSrv != nil {
+		base := s.coverSrv.base
+		s.coverMu.Unlock()
+		return base, nil
+	}
+	var secretBytes [16]byte
+	if _, err := rand.Read(secretBytes[:]); err != nil {
+		s.coverMu.Unlock()
+		return "", err
+	}
+	secret := hex.EncodeToString(secretBytes[:])
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		s.coverMu.Unlock()
+		return "", err
+	}
+	prefix := "/" + secret
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+prefix+"/cover/{name}", s.handleCoverGet)
+	httpSrv := &http.Server{Handler: mux}
+	go func() {
+		if err := httpSrv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("cover server: %v", err)
+		}
+	}()
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	base := fmt.Sprintf("http://127.0.0.1:%d%s/cover/", tcpAddr.Port, prefix)
+	s.coverSrv = &coverServer{
+		srv:    httpSrv,
+		base:   base,
+		port:   tcpAddr.Port,
+		secret: secret,
+	}
+	s.coverMu.Unlock()
+	return base, nil
+}
+
+func (s *remoteServer) closeCoverServer() {
+	s.coverMu.Lock()
+	cs := s.coverSrv
+	s.coverSrv = nil
+	s.coverMu.Unlock()
+	if cs != nil && cs.srv != nil {
+		_ = cs.srv.Close()
+	}
+}
+
 func (s *remoteServer) coversDirectory() string {
 	s.cfgMu.Lock()
 	dir := s.coversDir
@@ -43,7 +106,11 @@ func (s *remoteServer) coversDirectory() string {
 	return dir
 }
 
-func (s *remoteServer) registerCovers(items []coverRegisterItem) string {
+func (s *remoteServer) registerCovers(items []coverRegisterItem) (string, error) {
+	base, err := s.ensureCoverServer()
+	if err != nil {
+		return "", err
+	}
 	s.coverMu.Lock()
 	if s.coverSources == nil {
 		s.coverSources = make(map[string]coverSource)
@@ -57,7 +124,7 @@ func (s *remoteServer) registerCovers(items []coverRegisterItem) string {
 		s.coverSources[name] = coverSource{url: rawURL, cookies: strings.TrimSpace(it.Cookies)}
 	}
 	s.coverMu.Unlock()
-	return s.wrapper.LoopbackURL("/cover/")
+	return base, nil
 }
 
 func (s *remoteServer) lookupCoverSource(name string) (coverSource, bool) {
@@ -72,6 +139,10 @@ func (s *remoteServer) fetchAndStoreCover(ctx context.Context, name, rawURL, coo
 	if !safeCoverName.MatchString(name) || strings.Contains(name, "..") {
 		return "", &rpcError{Code: "unavailable", Message: "invalid cover name"}
 	}
+	base, err := s.ensureCoverServer()
+	if err != nil {
+		return "", err
+	}
 	dir := s.coversDirectory()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -85,7 +156,7 @@ func (s *remoteServer) fetchAndStoreCover(ctx context.Context, name, rawURL, coo
 			return "", err
 		}
 	}
-	return s.wrapper.LoopbackURL("/cover/" + name), nil
+	return base + name, nil
 }
 
 func (s *remoteServer) downloadCoverOnce(ctx context.Context, dir, dst, name, rawURL, cookies string) error {

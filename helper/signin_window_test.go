@@ -1,4 +1,4 @@
-//go:build (darwin && arm64) || (linux && amd64) || (windows && amd64)
+//go:build darwin || linux || windows
 
 package main
 
@@ -23,10 +23,10 @@ func assertCleanReactiveGraph(t *testing.T, tt *ui.Tester) {
 
 func TestSignInViewExpiredSession(t *testing.T) {
 	tr := signInStringsFor("en")
-	st := newSignInWindowState(true, signInSessionInfo{}, tr.expiredText)
+	st := newSignInWindowState(signInSessionInfo{}, tr.expiredText)
 	quits := 0
 	tt := ui.NewTester(func() {
-		renderSignInView(st, tr, func() {}, func() {}, func() { quits++ })
+		renderSignInView(st, tr, func() {}, func() { quits++ })
 	}, 420, 360)
 
 	if !tt.HasText(tr.expiredText) {
@@ -41,60 +41,9 @@ func TestSignInViewExpiredSession(t *testing.T) {
 	assertCleanReactiveGraph(t, tt)
 }
 
-func TestSignInViewDownloadLifecycleAndTransitionToForm(t *testing.T) {
-	tr := signInStringsFor("en")
-	st := newSignInWindowState(false, signInSessionInfo{
-		SessionID: "s1",
-		CSRF:      "c1",
-		SubmitURL: "http://127.0.0.1/submit",
-	}, "")
-	retries := 0
-	tt := ui.NewTester(func() {
-		renderSignInView(st, tr, func() { retries++ }, func() {}, func() {})
-	}, 420, 360)
-
-	if !tt.HasText(tr.dlHeading) || !tt.HasText(tr.dlConnecting) {
-		t.Fatalf("expected download heading and connecting text, got %q", tt.Texts())
-	}
-
-	// Simulate active download progress.
-	st.dlActive.Set(true)
-	st.dlStage.Set("downloading")
-	st.dlBytes.Set(16 * 1024 * 1024)
-	st.dlTotal.Set(32 * 1024 * 1024)
-	st.dlBps.Set(4 * 1024 * 1024)
-	tt.Frame()
-	if !tt.HasText(tr.dlDownloading) || !tt.HasText("16.0 MB / 32.0 MB · 50% · 4.0 MB/s") {
-		t.Fatalf("expected download progress text, got %q", tt.Texts())
-	}
-
-	// Simulate download failure and retry button click.
-	st.dlActive.Set(false)
-	st.dlErr.Set("network timeout")
-	tt.Frame()
-	if !tt.HasText("network timeout") || !tt.HasText(tr.dlRetryBtn) {
-		t.Fatalf("expected error and retry button, got %q", tt.Texts())
-	}
-	if err := tt.Click(tr.dlRetryBtn); err != nil {
-		t.Fatalf("click retry: %v", err)
-	}
-	if retries != 1 {
-		t.Fatalf("retries = %d, want 1", retries)
-	}
-
-	// Complete download and transition into credentials form.
-	st.dlErr.Set("")
-	st.runtimeReady.Set(true)
-	tt.Frame()
-	if !tt.HasText(tr.heading) || !tt.HasText(tr.signInBtn) {
-		t.Fatalf("expected sign-in form after runtime ready, got %q", tt.Texts())
-	}
-	assertCleanReactiveGraph(t, tt)
-}
-
 func TestSignInViewCredentials2FAAndSignedIn(t *testing.T) {
 	tr := signInStringsFor("en")
-	st := newSignInWindowState(true, signInSessionInfo{
+	st := newSignInWindowState(signInSessionInfo{
 		SessionID: "s1",
 		CSRF:      "c1",
 		SubmitURL: "http://127.0.0.1/submit",
@@ -102,7 +51,7 @@ func TestSignInViewCredentials2FAAndSignedIn(t *testing.T) {
 	submits := 0
 	quits := 0
 	tt := ui.NewTester(func() {
-		renderSignInView(st, tr, func() {}, func() { submits++ }, func() { quits++ })
+		renderSignInView(st, tr, func() { submits++ }, func() { quits++ })
 	}, 420, 360)
 
 	// Enter before password should not submit.

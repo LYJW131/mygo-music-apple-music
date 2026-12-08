@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"time"
 
-	engine "github.com/AMDL-Web/amcore-go/player"
+	engine "github.com/SyngUp/amcore-hiro-go/player"
 )
 
 const playerAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -13,8 +13,8 @@ const playerAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
 // least recently played songs dropped first.
 const songCacheBytes = 2048 << 20
 
-// The playback engine is amcore-go's shared player. What remains here is the
-// remote protocol's unit conversion: milliseconds and 0–100 volume on the
+// The playback engine is amcore-hiro-go's shared player. What remains here is
+// the remote protocol's unit conversion: milliseconds and 0–100 volume on the
 // TypeScript side, time.Duration and 0–1 in the engine.
 type audioFormat = engine.Format
 type trackHandle = engine.TrackHandle

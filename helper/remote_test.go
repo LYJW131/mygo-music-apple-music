@@ -3,26 +3,28 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/AMDL-Web/amcore-go/amhelper"
-	engine "github.com/AMDL-Web/amcore-go/player"
 	"github.com/Eyevinn/mp4ff/mp4"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
+	engine "github.com/SyngUp/amcore-hiro-go/player"
 )
 
 // makeTestALAC builds a short, valid unencrypted fragmented ALAC MP4 using
-// Temari's plaintext packet (4096 frames per packet at 44.1 kHz).
+// the plaintext ALAC packet (4096 frames per packet at 44.1 kHz).
 func makeTestALAC(t *testing.T, packets int) []byte {
 	t.Helper()
 	pt, err := os.ReadFile(filepath.Join("cmd", "fakeapple", "testdata", "track_1720704575_s1.pt"))
@@ -175,6 +177,57 @@ func mustMap(t *testing.T, v any) map[string]any {
 	return m
 }
 
+type fakeNativeAuth struct {
+	mu       sync.Mutex
+	loggedIn bool
+	tokenErr error
+}
+
+func (f *fakeNativeAuth) StartLogin(_ context.Context, username, password string) (amcore.LoginResult, error) {
+	if username == "limit@example.com" {
+		return amcore.LoginResult{}, amcore.ErrDeviceLimitReached
+	}
+	return amcore.LoginResult{
+		Status:  amcore.LoginStatusNeedsTwoStep,
+		LoginID: amcore.AccountID(username),
+	}, nil
+}
+
+func (f *fakeNativeAuth) SubmitTwoFactor(_ context.Context, loginID, code string) (amcore.LoginResult, error) {
+	if code != "123456" {
+		return amcore.LoginResult{}, amcore.ErrInvalidTwoStepCode
+	}
+	f.mu.Lock()
+	f.loggedIn = true
+	f.mu.Unlock()
+	return amcore.LoginResult{
+		Status:  amcore.LoginStatusLoggedIn,
+		LoginID: loginID,
+		Account: &amcore.AccountInfo{ID: loginID, Name: "u@example.com", Region: "jp", Ready: true},
+	}, nil
+}
+
+func (f *fakeNativeAuth) MediaUserToken(_ context.Context, selector string, _ bool) (amcore.Token, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tokenErr != nil {
+		return amcore.Token{}, f.tokenErr
+	}
+	if !f.loggedIn {
+		return amcore.Token{}, amcore.ErrNoAccount
+	}
+	return amcore.Token{
+		MusicToken:    "fake-media-user-token",
+		Region:        "jp",
+		AccountID:     firstNonEmpty(selector, "acct-1"),
+		AccountName:   "u@example.com",
+		RefreshedAt:   time.Now(),
+		NextRefreshAt: time.Now().Add(30 * time.Minute),
+	}, nil
+}
+
+func (f *fakeNativeAuth) SetDefault(string) error { return nil }
+
 func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	// 4 ALAC packets ~= 371 ms at 44.1 kHz.
 	clip := makeTestALAC(t, 4)
@@ -186,21 +239,23 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 
 	h := newRPCTestHarness(t)
 
-	// 1. hello
+	// 1. hello (zero loopback listener bound on startup)
 	hello := h.call("hello", nil)
 	if !hello.OK {
 		t.Fatalf("hello failed: %+v", hello.Error)
 	}
 	hm := mustMap(t, hello.Result)
-	if hm["version"] != "2" || hm["httpSecret"] == "" || hm["httpPort"].(float64) <= 0 {
+	if hm["version"] != "2" || hm["nativeSupported"] != true {
 		t.Fatalf("unexpected hello: %+v", hm)
+	}
+	if h.srv.coverSrv != nil {
+		t.Fatal("cover loopback server should remain closed until needed")
 	}
 
 	// 2. configure + silent volume (0%) for headless CI/dev testing.
 	dataDir := t.TempDir()
 	cfgRes := h.call("configure", map[string]any{
 		"dataDir":         dataDir,
-		"wrapperMode":     "remote",
 		"audioQuality":    "lossless",
 		"soundCheck":      true,
 		"matchSampleRate": false,
@@ -210,6 +265,15 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	}
 	if vol := h.call("volume", map[string]any{"percent": 0}); !vol.OK || mustMap(t, vol.Result)["volume"] != float64(0) {
 		t.Fatalf("volume failed: %+v", vol)
+	}
+
+	// Verify in-process amhelper binds zero TCP ports.
+	inProc, err := h.srv.ensureInProcessHelper()
+	if err != nil {
+		t.Fatalf("ensureInProcessHelper: %v", err)
+	}
+	if inProc.Port() != 0 || !strings.HasPrefix(inProc.BaseURL(), "http://"+amhelper.InProcessHost+"/") {
+		t.Fatalf("expected in-process amhelper with port 0, got port=%d base=%s", inProc.Port(), inProc.BaseURL())
 	}
 
 	// 3. devices + useDevice
@@ -303,9 +367,8 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	}
 }
 
-// A song the cache kept plays without resolving it again: no webPlayback,
-// license server or wrapper is asked, and a local wrapper VM is not woken.
-func TestCachedSongSkipsResolutionAndWrapper(t *testing.T) {
+// A song the cache kept plays without resolving it again.
+func TestCachedSongSkipsResolution(t *testing.T) {
 	clip := makeTestALAC(t, 4)
 	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/mp4")
@@ -317,7 +380,6 @@ func TestCachedSongSkipsResolutionAndWrapper(t *testing.T) {
 	dataDir := t.TempDir()
 	cfgRes := h.call("configure", map[string]any{
 		"dataDir":         dataDir,
-		"wrapperMode":     "local",
 		"audioQuality":    "lossless",
 		"soundCheck":      false,
 		"matchSampleRate": false,
@@ -369,76 +431,7 @@ func TestCachedSongSkipsResolutionAndWrapper(t *testing.T) {
 	}
 }
 
-func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		loggedIn bool
-	)
-	fakeWrapper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-wrapper-key" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/status":
-			mu.Lock()
-			ok := loggedIn
-			mu.Unlock()
-			accts := []map[string]any{}
-			regions := []string{}
-			if ok {
-				accts = append(accts, map[string]any{"id": "11111111-1111-1111-1111-111111111111", "name": "user@example.com", "region": "jp", "ready": true})
-				regions = append(regions, "jp")
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"msg":  "SUCCESS",
-				"data": map[string]any{"ready": ok, "regions": regions, "instances": accts},
-			})
-		case "/login":
-			var body struct {
-				Username string `json:"username"`
-				Password string `json:"password"`
-				Code     string `json:"code"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body.Code == "" {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"code": 2,
-					"msg":  "2fa code require",
-					"data": map[string]any{"loginId": "11111111-1111-1111-1111-111111111111"},
-				})
-				return
-			}
-			if body.Code != "123456" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": -1, "msg": "wrong 2fa code"})
-				return
-			}
-			mu.Lock()
-			loggedIn = true
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"msg":  "SUCCESS",
-				"data": map[string]any{"loginId": "11111111-1111-1111-1111-111111111111"},
-			})
-		case "/token":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0,
-				"msg":  "SUCCESS",
-				"data": map[string]any{
-					"token":   "fake-media-user-token",
-					"region":  "jp",
-					"account": "11111111-1111-1111-1111-111111111111",
-				},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer fakeWrapper.Close()
-
+func TestNativeLogin2FAErrorClassificationAndCoverProxy(t *testing.T) {
 	var gotCookie string
 	coverSrc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCookie = r.Header.Get("Cookie")
@@ -448,63 +441,50 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 	defer coverSrc.Close()
 
 	h := newRPCTestHarness(t)
+	auth := &fakeNativeAuth{}
+	h.srv.testAuth = auth
+
 	cfgRes := h.call("configure", map[string]any{
-		"dataDir":     t.TempDir(),
-		"wrapperMode": "remote",
-		"wrapperUrl":  fakeWrapper.URL,
-		"wrapperKey":  "test-wrapper-key",
+		"dataDir": t.TempDir(),
 	})
 	if !cfgRes.OK {
 		t.Fatalf("configure failed: %+v", cfgRes.Error)
 	}
 
-	// Check wrapperStatus + wake
-	stRes := h.call("wrapperStatus", nil)
-	if !stRes.OK || mustMap(t, stRes.Result)["mode"] != "remote" {
-		t.Fatalf("wrapperStatus: %+v", stRes)
-	}
-	if wk := h.call("wake", nil); !wk.OK {
-		t.Fatalf("wake failed: %+v", wk.Error)
+	// nativeStatus reports native mode.
+	stRes := h.call("nativeStatus", nil)
+	if !stRes.OK || mustMap(t, stRes.Result)["mode"] != "native" {
+		t.Fatalf("nativeStatus: %+v", stRes)
 	}
 
-	// Start 2FA login UI session
-	startRes := h.call("wrapperLoginStart", nil)
+	// Start 2FA login session.
+	startRes := h.call("nativeLoginStart", nil)
 	if !startRes.OK {
-		t.Fatalf("wrapperLoginStart failed: %+v", startRes.Error)
+		t.Fatalf("nativeLoginStart failed: %+v", startRes.Error)
 	}
 	sm := mustMap(t, startRes.Result)
 	loginURL := sm["loginUrl"].(string)
 	sessionID := sm["sessionId"].(string)
 
-	// Start wrapperLoginWait concurrently while simulating browser form submission.
 	waitCh := make(chan rpcResponse, 1)
 	go func() {
-		waitCh <- h.call("wrapperLoginWait", map[string]any{"sessionId": sessionID, "timeoutMs": 10000})
+		waitCh <- h.call("nativeLoginWait", map[string]any{"sessionId": sessionID, "timeoutMs": 10000})
 	}()
 
-	// GET login HTML page and extract CSRF token + submit URL.
-	pageResp, err := http.Get(loginURL)
+	// Fetch session info metadata as signin_window.go does.
+	info, err := fetchSignInInfo(context.Background(), loginURL)
 	if err != nil {
-		t.Fatalf("GET login page: %v", err)
+		t.Fatalf("fetchSignInInfo: %v", err)
 	}
-	pageBytes, _ := io.ReadAll(pageResp.Body)
-	_ = pageResp.Body.Close()
-	if pageResp.StatusCode != http.StatusOK {
-		t.Fatalf("login page status = %d", pageResp.StatusCode)
+	if info.SessionID != sessionID || info.CSRF == "" || info.SubmitURL == "" {
+		t.Fatalf("unexpected info: %+v", info)
 	}
-	csrfMatch := regexp.MustCompile(`const csrf = "([0-9a-f]+)"`).FindSubmatch(pageBytes)
-	submitMatch := regexp.MustCompile(`const submitUrl = "([^"]+)"`).FindSubmatch(pageBytes)
-	if csrfMatch == nil || submitMatch == nil {
-		t.Fatalf("failed to parse csrf/submitUrl from login page")
-	}
-	csrf := string(csrfMatch[1])
-	submitURL := strings.Split(loginURL, "/")[0] + "//" + strings.Split(loginURL, "/")[2] + string(submitMatch[1])
 
 	// Bad CSRF must be rejected with 403.
 	badBody, _ := json.Marshal(map[string]string{
 		"sessionId": sessionID, "csrf": "wrong", "username": "u@example.com", "password": "pw",
 	})
-	badResp, err := http.Post(submitURL, "application/json", bytes.NewReader(badBody))
+	badResp, err := http.Post(info.SubmitURL, "application/json", bytes.NewReader(badBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,11 +493,26 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 		t.Fatalf("bad CSRF status = %d, want 403", badResp.StatusCode)
 	}
 
+	// 3058 device limit error surfaces friendly guidance.
+	limBody, _ := json.Marshal(map[string]string{
+		"sessionId": sessionID, "csrf": info.CSRF, "username": "limit@example.com", "password": "pw",
+	})
+	rLim, err := http.Post(info.SubmitURL, "application/json", bytes.NewReader(limBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mLim map[string]any
+	_ = json.NewDecoder(rLim.Body).Decode(&mLim)
+	_ = rLim.Body.Close()
+	if mLim["status"] != "error" || !strings.Contains(fmt.Sprint(mLim["message"]), "3058") {
+		t.Fatalf("3058 reply = %+v", mLim)
+	}
+
 	// Step 1: Apple ID + password -> prompts 2FA.
 	step1Body, _ := json.Marshal(map[string]string{
-		"sessionId": sessionID, "csrf": csrf, "username": "u@example.com", "password": "pw",
+		"sessionId": sessionID, "csrf": info.CSRF, "username": "u@example.com", "password": "pw",
 	})
-	r1, err := http.Post(submitURL, "application/json", bytes.NewReader(step1Body))
+	r1, err := http.Post(info.SubmitURL, "application/json", bytes.NewReader(step1Body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,11 +523,26 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 		t.Fatalf("step1 status = %v, want 2fa", m1)
 	}
 
-	// Step 2: submit 6-digit 2FA code -> ok + unblocks wrapperLoginWait!
-	step2Body, _ := json.Marshal(map[string]string{
-		"sessionId": sessionID, "csrf": csrf, "username": "u@example.com", "password": "pw", "code": "123456",
+	// Step 2: wrong 2FA code -> error.
+	badCodeBody, _ := json.Marshal(map[string]string{
+		"sessionId": sessionID, "csrf": info.CSRF, "username": "u@example.com", "password": "pw", "code": "000000",
 	})
-	r2, err := http.Post(submitURL, "application/json", bytes.NewReader(step2Body))
+	rBad, err := http.Post(info.SubmitURL, "application/json", bytes.NewReader(badCodeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mBad map[string]any
+	_ = json.NewDecoder(rBad.Body).Decode(&mBad)
+	_ = rBad.Body.Close()
+	if mBad["status"] != "error" {
+		t.Fatalf("wrong 2fa status = %v, want error", mBad)
+	}
+
+	// Step 3: valid 6-digit 2FA code -> ok + unblocks nativeLoginWait.
+	step2Body, _ := json.Marshal(map[string]string{
+		"sessionId": sessionID, "csrf": info.CSRF, "username": "u@example.com", "password": "pw", "code": "123456",
+	})
+	r2, err := http.Post(info.SubmitURL, "application/json", bytes.NewReader(step2Body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,24 +555,42 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 
 	waitRes := <-waitCh
 	if !waitRes.OK {
-		t.Fatalf("wrapperLoginWait failed: %+v", waitRes.Error)
+		t.Fatalf("nativeLoginWait failed: %+v", waitRes.Error)
 	}
 	wm := mustMap(t, waitRes.Result)
 	if wm["signedIn"] != true || wm["token"] != "fake-media-user-token" || wm["region"] != "jp" {
 		t.Fatalf("unexpected wait result: %+v", wm)
 	}
 
-	// Check accounts + token RPCs
-	accRes := h.call("accounts", nil)
-	if !accRes.OK {
-		t.Fatalf("accounts failed: %+v", accRes.Error)
-	}
-	tokRes := h.call("token", map[string]any{"account": "11111111-1111-1111-1111-111111111111"})
+	// token RPC returns the signed-in token.
+	tokRes := h.call("token", nil)
 	if !tokRes.OK || mustMap(t, tokRes.Result)["token"] != "fake-media-user-token" {
 		t.Fatalf("token RPC failed: %+v", tokRes)
 	}
 
-	// Cover RPC + loopback GET + path traversal rejection
+	// Session expiry maps to signIn error code; 3058 maps to setup.
+	auth.mu.Lock()
+	auth.tokenErr = amcore.ErrSessionExpired
+	auth.mu.Unlock()
+	expRes := h.call("token", map[string]any{"refresh": true})
+	if expRes.OK || expRes.Error == nil || expRes.Error.Code != "signIn" {
+		t.Fatalf("expected signIn error on ErrSessionExpired, got %+v", expRes)
+	}
+
+	auth.mu.Lock()
+	auth.tokenErr = amcore.ErrDeviceLimitReached
+	auth.mu.Unlock()
+	devLimRes := h.call("token", map[string]any{"refresh": true})
+	if devLimRes.OK || devLimRes.Error == nil || devLimRes.Error.Code != "setup" || !strings.Contains(devLimRes.Error.Message, "3058") {
+		t.Fatalf("expected setup 3058 error on ErrDeviceLimitReached, got %+v", devLimRes)
+	}
+
+	// signOut succeeds and clears active token.
+	if so := h.call("signOut", nil); !so.OK {
+		t.Fatalf("signOut failed: %+v", so.Error)
+	}
+
+	// Cover RPC lazily starts loopback cover server + serves cached cover + rejects path traversal.
 	covRes := h.call("cover", map[string]any{
 		"name":    "pl-cover.jpg",
 		"url":     coverSrc.URL + "/c.jpg",
@@ -588,7 +616,7 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 		t.Fatalf("expected path traversal rejection, got %+v", badCov)
 	}
 
-	// coverRegister RPC + on-demand loopback GET (fetches lazily and caches on disk)
+	// coverRegister RPC + lazy on-demand GET.
 	regRes := h.call("coverRegister", map[string]any{
 		"items": []map[string]any{
 			{"name": "lazy-cover.jpg", "url": coverSrc.URL + "/lazy.jpg", "cookies": "media-user-token=lazy"},
@@ -609,32 +637,6 @@ func TestRemoteWrapperLogin2FAAndCoverProxy(t *testing.T) {
 	}
 	if gotCookie != "media-user-token=lazy" {
 		t.Fatalf("lazy cover cookie = %q", gotCookie)
-	}
-}
-
-func TestUnreachableRemoteWrapperIsSetupError(t *testing.T) {
-	h := newRPCTestHarness(t)
-	cfgRes := h.call("configure", map[string]any{
-		"dataDir":         t.TempDir(),
-		"wrapperMode":     "remote",
-		"wrapperUrl":      "http://127.0.0.1:1",
-		"manualUserToken": true,
-	})
-	if !cfgRes.OK {
-		t.Fatalf("configure failed: %+v", cfgRes.Error)
-	}
-	if !h.srv.manualUserToken {
-		t.Fatal("configure did not keep manualUserToken")
-	}
-	res := h.call("token", nil)
-	if res.OK {
-		t.Fatalf("token unexpectedly succeeded: %+v", res.Result)
-	}
-	if res.Error.Code != "setup" || !strings.Contains(res.Error.Message, "can't reach the wrapper") {
-		t.Fatalf("unreachable remote wrapper error = %+v", res.Error)
-	}
-	if got := h.srv.wrapper.Mode(); got != "remote" {
-		t.Fatalf("wrapper mode fell back to %q, want remote", got)
 	}
 }
 

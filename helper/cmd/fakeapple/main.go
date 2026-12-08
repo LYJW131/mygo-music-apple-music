@@ -1,42 +1,21 @@
-// fakeapple stands in for a wrapper and Apple's CDN, so that amhelper can be
-// run end to end without an Apple account: the wrapper's /status, /m3u8 and
-// /key, an enhanced-HLS master playlist with one ALAC variant (and with
-// -hires a second, at that rate and called 24-bit, as a Hi-Res Lossless
-// song's: hires.m3u8, hires.mp4 and hires-plain.m4a), its media
-// playlist, and the encrypted file, laid out as Apple's are (sample
-// descriptions taking turns by fragment, 15-second fragments, no length in
-// the header).
+// fakeapple stands in for Apple's FairPlay key/playlist endpoints and CDN so
+// that amhelper can be exercised end to end without an Apple account: /m3u8,
+// /key (returning a deterministic AES-128-CBC key + IV), an enhanced-HLS
+// master playlist with ALAC (and optionally a Hi-Res ALAC variant), its media
+// playlist, and encrypted fragmented MP4 files laid out like Apple's (sample
+// descriptions taking turns by fragment, 15-second fragments, no duration in
+// the init header).
 //
-// FairPlay's white-box only decrypts, so nothing new can be encrypted for it:
-// every sample is the one encrypted sample Temari publishes with its key
-// template (internal/fairplay/testdata), which decrypts to one packet of
-// 16-bit stereo ALAC, 4096 frames long. The song is that packet over and
-// over, as long as asked. /cdn/<id>/plain.m4a is the same song unencrypted,
-// to compare what comes out of amhelper with.
-//
-// It also serves the AAC the web player plays, which the plugin gets the key
-// of itself: /cdn/<id>/aac.mp4, AAC-LC in 10-second fragments encrypted with
-// CENC under a key it prints, and /cdn/<id>/aac-plain.mp4 the same
-// unencrypted. Its audio is testdata/tone.aac, two seconds of rising tones
-// that ffmpeg made, over and over, without noise substitution, whose random
-// noise would come out differently from a decoder started anywhere but the
-// first packet:
-//
-//	ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(220+110*t)*t)|0.3*sin(2*PI*(330+55*t)*t)':s=44100:d=2" \
-//	  -c:a aac -aac_pns 0 -b:a 128k -f adts tone.aac
-//
-//	go run ./cmd/fakeapple [-addr 127.0.0.1:0] [-seconds 40] [-rate 44100] [-hires 0] [-kbps 0] [-key-delay 0]
-//
-// It prints one JSON line, {"wrapper": URL, "master": URL of song 1, "aac":
-// path of song 1's AAC, "aacKey": its key in hex, "aacSeconds": its length as
-// the playlist would add it up}, and serves until killed. Give amhelper the
-// wrapper URL as its wrapper, and ask it for any catalog ID without master=.
-// For the AAC, run amhelper with AMHELPER_APPLE set to the base URL, so that
-// it asks this for what it would ask Apple's CDN.
+// Every ALAC sample is testdata/track_1720704575_s1.pt encrypted in-place with
+// AES-128-CBC (full 16-byte blocks only, leaving any trailing bytes plaintext
+// just like FairPlay SAMPLE-AES). /cdn/<id>/plain.m4a serves the identical
+// unencrypted audio.
 package main
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -66,8 +45,28 @@ const (
 	aacFragment = 430  // packets, 10 s, as the web player's
 )
 
-// The AAC's key, and the IV its samples' counters start from.
-var aacKey, aacIV = []byte("fakeapple aackey"), []byte("fakeiv08")
+var (
+	// Deterministic FairPlay AES-128-CBC key + IV for offline E2E decryption.
+	fpKeyBytes = bytes.Repeat([]byte{0x3a}, 16)
+	fpIVBytes  = bytes.Repeat([]byte{0x7c}, 16)
+
+	// The AAC's key, and the IV its samples' counters start from.
+	aacKey = []byte("fakeapple aackey")
+	aacIV  = []byte("fakeiv08")
+)
+
+func encryptFairPlaySample(pt []byte) []byte {
+	blk, err := aes.NewCipher(fpKeyBytes)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ct := bytes.Clone(pt)
+	aligned := len(ct) &^ 15
+	if aligned > 0 {
+		cipher.NewCBCEncrypter(blk, fpIVBytes).CryptBlocks(ct[:aligned], ct[:aligned])
+	}
+	return ct
+}
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "address to listen on")
@@ -75,18 +74,15 @@ func main() {
 	rate := flag.Int("rate", 44100, "the sample rate the files claim (the packet decodes at any)")
 	hires := flag.Int("hires", 0, "a second ALAC variant's sample rate, as a Hi-Res Lossless song has; 0 for none")
 	kbps := flag.Int("kbps", 0, "serve the media file at most this fast, in kilobytes a second; 0 for no limit")
-	keyDelay := flag.Duration("key-delay", 0, "how long /key takes, as a remote wrapper's does")
-	testdata := flag.String("testdata", defaultTestdata(), "the folder with track_1720704575_s1.{json,ct,pt}")
+	keyDelay := flag.Duration("key-delay", 0, "how long /key takes")
+	testdata := flag.String("testdata", defaultTestdata(), "the folder with track_1720704575_s1.pt")
 	flag.Parse()
 
-	read := func(ext string) []byte {
-		b, err := os.ReadFile(filepath.Join(*testdata, "track_1720704575_s1."+ext))
-		if err != nil {
-			log.Fatal(err)
-		}
-		return b
+	pt, err := os.ReadFile(filepath.Join(*testdata, "track_1720704575_s1.pt"))
+	if err != nil {
+		log.Fatal(err)
 	}
-	template, ct, pt := read("json"), read("ct"), read("pt")
+	ct := encryptFairPlaySample(pt)
 	packets := int(math.Ceil(*seconds * float64(*rate) / frames))
 	encrypted := song(ct, packets, *rate, true)
 	plain := song(pt, packets, *rate, false)
@@ -112,18 +108,22 @@ hires.m3u8
 	}
 	base := "http://" + ln.Addr().String()
 	mux := http.NewServeMux()
-	wrapperReply := func(w http.ResponseWriter, data any) {
+	reply := func(w http.ResponseWriter, data any) {
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "ok", "data": data})
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		wrapperReply(w, map[string]any{"ready": true, "regions": []string{"us"}})
+		reply(w, map[string]any{"ready": true, "regions": []string{"us"}})
 	})
 	mux.HandleFunc("GET /m3u8", func(w http.ResponseWriter, r *http.Request) {
-		wrapperReply(w, map[string]string{"m3u8": fmt.Sprintf("%s/cdn/%s/master.m3u8", base, r.URL.Query().Get("adamId"))})
+		reply(w, map[string]string{"m3u8": fmt.Sprintf("%s/cdn/%s/master.m3u8", base, r.URL.Query().Get("adamId"))})
 	})
 	mux.HandleFunc("GET /key", func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(*keyDelay)
-		wrapperReply(w, json.RawMessage(template))
+		reply(w, map[string]string{
+			"keyHex": hex.EncodeToString(fpKeyBytes),
+			"ivHex":  hex.EncodeToString(fpIVBytes),
+		})
 	})
 	mux.HandleFunc("GET /cdn/{id}/master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `#EXTM3U
@@ -146,8 +146,14 @@ alac.m3u8
 	mux.HandleFunc("GET /cdn/{id}/aac.mp4", func(w http.ResponseWriter, r *http.Request) { serve(w, r, aacEncrypted, *kbps) })
 	mux.HandleFunc("GET /cdn/{id}/aac-plain.mp4", func(w http.ResponseWriter, r *http.Request) { serve(w, r, aacPlain, 0) })
 
-	line, _ := json.Marshal(map[string]any{"wrapper": base, "master": base + "/cdn/1/master.m3u8",
-		"aac": "/cdn/1/aac.mp4", "aacKey": hex.EncodeToString(aacKey), "aacSeconds": float64(aacPackets*aacFrames) / 44100})
+	line, _ := json.Marshal(map[string]any{
+		"apple":      base,
+		"wrapper":    base,
+		"master":     base + "/cdn/1/master.m3u8",
+		"aac":        "/cdn/1/aac.mp4",
+		"aacKey":     hex.EncodeToString(aacKey),
+		"aacSeconds": float64(aacPackets*aacFrames) / 44100,
+	})
 	fmt.Println(string(line))
 	log.Fatal(http.Serve(ln, mux))
 }
@@ -155,7 +161,6 @@ alac.m3u8
 //go:embed testdata/tone.aac
 var toneADTS []byte
 
-// adtsFrames takes the raw AAC packets out of an ADTS stream.
 func adtsFrames(b []byte) [][]byte {
 	var out [][]byte
 	for len(b) >= 7 {
@@ -164,7 +169,7 @@ func adtsFrames(b []byte) [][]byte {
 		}
 		header := 7
 		if b[1]&1 == 0 {
-			header = 9 // with a CRC
+			header = 9
 		}
 		n := int(b[3]&3)<<11 | int(b[4])<<3 | int(b[5])>>5
 		if n < header || n > len(b) {
@@ -176,9 +181,6 @@ func adtsFrames(b []byte) [][]byte {
 	return out
 }
 
-// aacSong is packets of the tone, over and over, in 10-second fragments as
-// the web player's, encrypted with CENC or not. Like Apple's, the header
-// gives no length.
 func aacSong(tone [][]byte, packets int, encrypted bool) []byte {
 	init := mp4.CreateEmptyInit()
 	init.AddEmptyTrack(44100, "audio", "und")
@@ -228,9 +230,6 @@ func defaultTestdata() string {
 	return filepath.Join(filepath.Dir(file), "testdata")
 }
 
-// song is packets of sample, in 15-second fragments. Encrypted, it has
-// Apple's two sample descriptions: the first fragment's opens with the
-// prefetch key, the rest with the song's own.
 func song(sample []byte, packets, rate int, encrypted bool) []byte {
 	init := mp4.CreateEmptyInit()
 	trak := init.AddEmptyTrack(uint32(rate), "audio", "und")
@@ -239,8 +238,17 @@ func song(sample []byte, packets, rate int, encrypted bool) []byte {
 		entries = 2
 	}
 	for range entries {
-		alac := &mp4.AlacBox{FrameLength: frames, BitDepth: 16, Pb: 40, Mb: 10, Kb: 14, NumChannels: 2, MaxRun: 255,
-			MaxFrameBytes: uint32(len(sample)), SampleRate: uint32(rate)}
+		alac := &mp4.AlacBox{
+			FrameLength:   frames,
+			BitDepth:      16,
+			Pb:            40,
+			Mb:            10,
+			Kb:            14,
+			NumChannels:   2,
+			MaxRun:        255,
+			MaxFrameBytes: uint32(len(sample)),
+			SampleRate:    uint32(rate),
+		}
 		trak.Mdia.Minf.Stbl.Stsd.AddChild(mp4.CreateAudioSampleEntryBox("alac", 2, 16, uint16(min(rate, math.MaxUint16)), alac))
 	}
 	var buf bytes.Buffer
@@ -271,8 +279,6 @@ func song(sample []byte, packets, rate int, encrypted bool) []byte {
 	return buf.Bytes()
 }
 
-// mediaPlaylist lists the fragments with their lengths, which amhelper adds
-// up into the song's, and the keys: the prefetch key, then the song's (c23).
 func mediaPlaylist(packets, rate int, file string) string {
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:15\n#EXT-X-VERSION:7\n")
@@ -289,8 +295,6 @@ func mediaPlaylist(packets, rate int, file string) string {
 	return b.String()
 }
 
-// serve writes body, at most kbps kilobytes a second when kbps > 0, as a
-// slow CDN would.
 func serve(w http.ResponseWriter, r *http.Request, body []byte, kbps int) {
 	w.Header().Set("Content-Type", "video/mp4")
 	if kbps <= 0 {

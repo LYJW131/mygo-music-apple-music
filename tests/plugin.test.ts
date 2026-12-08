@@ -74,25 +74,53 @@ test("signed out, the library and playback ask to sign in before asking Apple", 
   );
 });
 
-test("deprecated wrapper and manual-token settings are ignored gracefully on upgrade", async () => {
+test("a media-user-token given in the settings signs in, and out once it's emptied", async () => {
+  const settings: Record<string, string> = {};
+  const { api, storage } = await load({ settings, language: "en", withoutHelper: true });
+  settings.mediaUserToken = "Cookie: geo=US; media-user-token=AbC+/12=; itspod=55";
+  await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
+  assert.equal(storage.get("mediaUserToken"), "AbC+/12=");
+
+  await api.signOut();
+  assert.equal(await api.account(), null);
+
+  settings.mediaUserToken = "cookie:media-user-token=Spaceless";
+  await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
+  assert.equal(storage.get("mediaUserToken"), "Spaceless");
+
+  settings.mediaUserToken = ' "XyZ" ';
+  await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
+  assert.equal(storage.get("mediaUserToken"), "XyZ");
+
+  settings.mediaUserToken = "geo=US; itspod=55";
+  await assert.rejects(
+    () => api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken }),
+    (e: { code?: string }) => e.code === "setup",
+  );
+  assert.equal(storage.get("mediaUserToken"), "XyZ");
+
+  settings.mediaUserToken = "";
+  await api.setSetting({ key: "mediaUserToken", value: "" });
+  assert.equal(storage.get("mediaUserToken"), undefined);
+  assert.equal(await api.account(), null);
+});
+
+test("deprecated wrapper settings are ignored gracefully on upgrade", async () => {
   const settings: Record<string, string> = {
     source: "wrapper",
     wrapper: "http://127.0.0.1:9",
     wrapperKey: "secret",
     wrapperAccount: "a@example.com",
-    mediaUserToken: "old-token",
   };
   const storage = new Map<string, unknown>([
     ["wrapperAccount", { of: "remote\nhttp://127.0.0.1:9\n", token: "FromWrapper", next: 4e12 }],
-    ["givenToken", "old-token"],
   ]);
   const { api } = await load({ settings, storage, withoutHelper: true });
-  for (const key of ["source", "wrapper", "wrapperKey", "wrapperAccount", "mediaUserToken"]) {
+  for (const key of ["source", "wrapper", "wrapperKey", "wrapperAccount"]) {
     await api.setSetting({ key, value: settings[key] });
   }
   assert.equal(await api.account(), null);
   assert.equal(storage.has("wrapperAccount"), false);
-  assert.equal(storage.has("givenToken"), false);
 });
 
 test("signing in on a platform without amhelper fails with unsupported", async () => {
@@ -150,6 +178,6 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   );
   assert.deepEqual(
     manifestSettings.map((s) => s.key),
-    ["audioQuality", "soundCheck", "matchSampleRate", "songCache", "listeningHistory"],
+    ["audioQuality", "soundCheck", "matchSampleRate", "songCache", "listeningHistory", "mediaUserToken"],
   );
 });

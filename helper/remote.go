@@ -67,6 +67,9 @@ type inProcessTransport struct {
 
 func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), amhelper.InProcessHost) {
+		if strings.HasPrefix(req.URL.Path, mutStreamPrefix) && t.srv.mut != nil {
+			return t.srv.mut.RoundTripper().RoundTrip(req)
+		}
 		h, err := t.srv.ensureInProcessHelper()
 		if err != nil {
 			return nil, err
@@ -96,6 +99,7 @@ type remoteServer struct {
 	httpCli       *http.Client
 	streamHTTPCli *http.Client
 	reporter      *activity.Reporter
+	mut           *mutAACPlayer
 
 	ampMu     sync.Mutex
 	ampClient *ampapi.Client
@@ -109,6 +113,7 @@ type remoteServer struct {
 	testAuth nativeAuthBackend
 
 	cfgMu         sync.Mutex
+	authMode      string // "native" (default) | "mut"
 	audioQuality  string
 	coversDir     string
 	dataDir       string
@@ -136,9 +141,11 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 		ctx:           ctx,
 		cancel:        cancel,
 		httpCli:       &http.Client{Timeout: 60 * time.Second},
+		authMode:      "native",
 		audioQuality:  "hires",
 		listenHistory: true,
 	}
+	s.mut = newMUTAACPlayer(ctx, s.httpCli, s.sharedAMPClient, s.currentUserToken)
 	s.streamHTTPCli = &http.Client{
 		Transport: &inProcessTransport{srv: s},
 	}
@@ -190,6 +197,9 @@ func (s *remoteServer) Close() {
 		s.cancel()
 		s.closeAllLoginSessions()
 		s.closeCoverServer()
+		if s.mut != nil {
+			s.mut.Close()
+		}
 		if s.reporter != nil {
 			s.reporter.Flush(2 * time.Second)
 		}
@@ -323,11 +333,19 @@ func (s *remoteServer) ensureInProcessHelper() (*amhelper.Server, error) {
 	return h, nil
 }
 
+func (s *remoteServer) isMUTMode() bool {
+	s.cfgMu.Lock()
+	mutMode := s.authMode == "mut"
+	s.cfgMu.Unlock()
+	return mutMode
+}
+
 func (s *remoteServer) currentUserToken() string {
 	s.cfgMu.Lock()
 	tok := s.userToken
+	mutMode := s.authMode == "mut"
 	s.cfgMu.Unlock()
-	if tok != "" {
+	if tok != "" || mutMode {
 		return tok
 	}
 	if mgr, err := s.ensureNativeManager(); err == nil && mgr.Ready() {
@@ -351,7 +369,7 @@ func (s *remoteServer) applySignedInToken(token, region string) {
 }
 
 func (s *remoteServer) ensurePlaybackLeaseAsync(trackID string) {
-	if !isCatalogTrackID(trackID) || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
+	if s.isMUTMode() || !isCatalogTrackID(trackID) || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
 		return
 	}
 	s.nativeMu.Lock()
@@ -803,6 +821,8 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	var p struct {
 		DataDir          string `json:"dataDir"`
+		AuthMode         string `json:"authMode"`
+		ManualUserToken  bool   `json:"manualUserToken"`
 		AudioQuality     string `json:"audioQuality"`
 		SoundCheck       *bool  `json:"soundCheck"`
 		MatchSampleRate  *bool  `json:"matchSampleRate"`
@@ -815,12 +835,21 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	authMode := strings.ToLower(strings.TrimSpace(p.AuthMode))
+	if authMode != "mut" {
+		if p.ManualUserToken {
+			authMode = "mut"
+		} else {
+			authMode = "native"
+		}
+	}
 	s.cfgMu.Lock()
 	dataDirChanged := strings.TrimSpace(p.DataDir) != "" && s.dataDir != strings.TrimSpace(p.DataDir)
 	if strings.TrimSpace(p.DataDir) != "" {
 		s.dataDir = strings.TrimSpace(p.DataDir)
 		s.coversDir = s.dataDir
 	}
+	s.authMode = authMode
 	if strings.TrimSpace(p.AudioQuality) != "" {
 		s.audioQuality = strings.ToLower(strings.TrimSpace(p.AudioQuality))
 	}
@@ -841,6 +870,9 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 
 	if dataDir != "" {
 		useSongCache(s.engine, dataDir, p.SongCacheMB)
+		if s.mut != nil {
+			s.mut.SetCacheDir(filepath.Join(dataDir, "playback"))
+		}
 	}
 	sc := false
 	if p.SoundCheck != nil {
@@ -925,6 +957,23 @@ func endReasonOrDefault(code int) int {
 	}
 }
 
+func (s *remoteServer) resolvePlayQuality(p streamParams) string {
+	kind := p.effectiveKind()
+	if s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == "" {
+		return "high"
+	}
+	quality := p.Quality
+	if quality == "" {
+		quality = p.AudioQuality
+	}
+	if quality == "" {
+		s.cfgMu.Lock()
+		quality = s.audioQuality
+		s.cfgMu.Unlock()
+	}
+	return quality
+}
+
 func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	var p streamParams
 	if err := decodeParams(raw, &p); err != nil {
@@ -937,15 +986,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 		return nil, &rpcError{Code: "unavailable", Message: "play superseded by newer generation"}
 	}
 
-	quality := p.Quality
-	if quality == "" {
-		quality = p.AudioQuality
-	}
-	if quality == "" {
-		s.cfgMu.Lock()
-		quality = s.audioQuality
-		s.cfgMu.Unlock()
-	}
+	quality := s.resolvePlayQuality(p)
 	key := p.cacheKey(quality)
 
 	resolveCtx, cancelResolve := context.WithTimeout(s.ctx, playPrepareTimeout)
@@ -1002,15 +1043,7 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	if p.TrackID == "" {
 		return map[string]any{"ok": true}, nil
 	}
-	quality := p.Quality
-	if quality == "" {
-		quality = p.AudioQuality
-	}
-	if quality == "" {
-		s.cfgMu.Lock()
-		quality = s.audioQuality
-		s.cfgMu.Unlock()
-	}
+	quality := s.resolvePlayQuality(p)
 	key := p.cacheKey(quality)
 	done := s.engine.Prefetch(s.ctx, key, func(ctx context.Context) (*trackHandle, error) {
 		return s.prepareHandle(ctx, ctx, p, quality, true)
@@ -1077,6 +1110,13 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	if p.TrackID == "" {
 		return nil, &rpcError{Code: "unavailable", Message: "trackId is required"}
 	}
+	kind := p.effectiveKind()
+	if s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == "" {
+		if err := s.mut.Warm(s.ctx, p.TrackID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+	}
 	r, err := s.playbackResolver()
 	if err != nil {
 		return nil, err
@@ -1090,7 +1130,7 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 		quality = s.audioQuality
 		s.cfgMu.Unlock()
 	}
-	if err := r.Warm(s.ctx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: true}); err != nil {
+	if err := r.Warm(s.ctx, playback.Request{ID: p.TrackID, Kind: kind, Quality: quality, Ahead: true}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
@@ -1112,13 +1152,19 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 			Format:           player.Format{Codec: "aac"},
 		})
 	}
+	kind := p.effectiveKind()
+	useMUT := s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == ""
+	cacheQuality := quality
+	if useMUT {
+		cacheQuality = "high"
+	}
 	// A cache probe has no URL. A song already decrypted and kept plays without
 	// resolving it again.
 	probe, probeErr := s.engine.OpenTrack(streamCtx, player.TrackRequest{
-		Key:              p.cacheKey(quality),
+		Key:              p.cacheKey(cacheQuality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,
-		Quality:          quality,
+		Quality:          cacheQuality,
 		ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
 	})
 	if probeErr == nil {
@@ -1127,11 +1173,20 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 	if !errors.Is(probeErr, player.ErrCacheMiss) {
 		return nil, probeErr
 	}
-	r, err := s.playbackResolver()
-	if err != nil {
-		return nil, err
+
+	var (
+		st  *playback.Stream
+		err error
+	)
+	if useMUT {
+		st, err = s.mut.Resolve(resolveCtx, p.TrackID)
+	} else {
+		var r *playback.Resolver
+		r, err = s.playbackResolver()
+		if err == nil {
+			st, err = r.Resolve(resolveCtx, playback.Request{ID: p.TrackID, Kind: kind, Quality: quality, Ahead: ahead})
+		}
 	}
-	st, err := r.Resolve(resolveCtx, playback.Request{ID: p.TrackID, Kind: p.effectiveKind(), Quality: quality, Ahead: ahead})
 	if err != nil {
 		if re := nativeRPCError(err); re != nil {
 			return nil, re
@@ -1157,7 +1212,7 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 	info.BitDepth = st.BitDepth
 	info.Size = st.Size
 	return s.engine.OpenTrack(streamCtx, player.TrackRequest{
-		Key:              p.cacheKey(quality),
+		Key:              p.cacheKey(cacheQuality),
 		TrackID:          p.TrackID,
 		CacheID:          p.TrackID,
 		Quality:          st.Quality,

@@ -11,7 +11,7 @@
 >
 > - **全 6 平台开箱即用纯 Go 原生引擎**：底层切换为进程内纯 Go [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)，不再需要外部 wrapper 服务器、`native-lite` 运行时下载或虚拟机；macOS（Apple 芯片 / Intel）、Windows（x64 / arm64）与 Linux（x64 / arm64）全部开箱即播高解析度无损与杜比全景声。
 > - **零回环音频监听与直接出声**：音频解密与播放全部在 `amhelper` 进程内直通完成，不占用本地 TCP 回环端口、无需 ffmpeg；**必须**在「插件 → Apple Music」里允许启动程序。
-> - **精简设置与平滑升级**：移除已废弃的 **Wrapper 地址 / 密钥 / 账户**、**登录来源** 与 **Media User Token** 设置项（旧版本遗留配置自动忽略不报错）；升级后直接用 Apple ID 登录即可。
+> - **精简设置与平滑升级**：移除已废弃的 **Wrapper 地址 / 密钥 / 账户** 与 **登录来源** 设置项（旧版本遗留配置自动忽略不报错）；默认直接用 Apple ID 登录畅享无损，同时额外保留可选的 **Media User Token** 登录（仅播放 256 kbps AAC）。
 > - **最低版本**：需要 MyGo Music `0.1.23` 及以上。
 
 ## 安装和使用
@@ -95,6 +95,15 @@ MyGo Music 是支持多种音源的通用播放器，插件接口只要求音源
 ## 音质档位说明
 
 插件设置里的**音质**支持：**高解析度无损**（默认，最高 24-bit/192 kHz ALAC）、**无损**（最高 24-bit/48 kHz ALAC）、**杜比全景声（耳机 / 扬声器）**、**高效**（HE-AAC）与**高质量**（256 kbps AAC）。歌曲无对应规格时自动回退可用音质。
+
+<a id="media-user-token"></a>
+
+## 可选：仅使用 Media User Token 登录（256 kbps AAC）
+
+如果账户启用了通行密钥/安全密钥、不想输入 Apple ID 密码，或只需要 256 kbps AAC，可直接通过浏览器的 `media-user-token` 登录（由插件自身进程内处理，不影响无损模式）：
+
+1. 在浏览器已登录的 [music.apple.com](https://music.apple.com) 打开开发者工具（F12），在「Application / 存储 → Cookies → `https://music.apple.com`」复制 `media-user-token`。
+2. 粘贴到「插件 → Apple Music → **Media User Token**」（整段 Cookie 亦可）。填好即登录并播放 256 kbps AAC 与上传歌曲；清空即退出并切回原生 Apple ID 无损登录。
 
 ## 跟随 MyGo Music 更新
 

@@ -12,8 +12,9 @@ storage.set("devToken", jwt);
 let activeToken = "";
 let nextRefresh = 0;
 let tokenErr: { code: string; message: string } | null = null;
-const accepted = new Set(["tok1", "tok2", "tok3"]);
+const accepted = new Set(["tok1", "tok2", "tok3", "tokManual"]);
 const asked: string[] = [];
+const configures: Record<string, unknown>[] = [];
 
 function makeMockHelper(): HostProcess {
   const outLines: string[] = [];
@@ -42,6 +43,7 @@ function makeMockHelper(): HostProcess {
             },
           });
         } else if (req.method === "configure") {
+          configures.push(req.params ?? {});
           push({ id: req.id, ok: true, result: { ok: true } });
         } else if (req.method === "token") {
           asked.push(req.params?.refresh ? "token refresh" : "token");
@@ -138,8 +140,9 @@ const reset = () => {
   nextRefresh = 0;
   tokenErr = null;
   accepted.clear();
-  for (const token of ["tok1", "tok2", "tok3"]) accepted.add(token);
+  for (const token of ["tok1", "tok2", "tok3", "tokManual"]) accepted.add(token);
   asked.length = 0;
+  configures.length = 0;
   resetAccountSync();
 };
 
@@ -212,18 +215,51 @@ test("due tokens refresh in the background without blocking requests", async () 
   assert.ok(updated.next > Date.now() + 50_000);
 });
 
-test("legacy wrapper and manual token storage keys are cleaned up on upgrade", async () => {
+test("legacy wrapper storage keys are cleaned up on upgrade", async () => {
   reset();
   storage.set("wrapperAccount", { of: "remote\nhttp://127.0.0.1:9\n", token: "old", next: 4e12 });
-  storage.set("givenToken", "old");
-  storage.set("givenTokenSignedOut", "old");
   storage.set("sourceChecked", true);
   activeToken = "tok1";
 
   const acc = await account();
   assert.equal(acc?.name, "tok1");
   assert.equal(storage.has("wrapperAccount"), false);
-  assert.equal(storage.has("givenToken"), false);
-  assert.equal(storage.has("givenTokenSignedOut"), false);
   assert.equal(storage.has("sourceChecked"), false);
+});
+
+test("optional Media User Token signs in in MUT mode and switches back cleanly when cleared", async () => {
+  reset();
+  await signIn();
+  assert.equal(configures.at(-1)?.authMode, "native");
+
+  settings.mediaUserToken = "Cookie: geo=US; media-user-token=tokManual; itspod=55";
+  const mutAcc = await account();
+  assert.equal(mutAcc?.name, "tokManual");
+  assert.equal(storage.get("mediaUserToken"), "tokManual");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(configures.at(-1)?.authMode, "mut");
+
+  // Signing out in MUT mode stays signed out and does not sign out the native account.
+  asked.length = 0;
+  signOut();
+  assert.equal(await account(), null);
+  assert.equal(asked.includes("signOut"), false);
+
+  // Explicit signIn() with MUT set re-activates MUT without opening nativeSignIn.
+  assert.equal((await signIn())?.name, "tokManual");
+  assert.equal(asked.includes("nativeSignIn"), false);
+
+  // Rejected MUT surfaces a setup error.
+  settings.mediaUserToken = "badToken";
+  await assert.rejects(
+    signIn(),
+    (e: Error & { code?: string }) => e.code === "setup" && /Media User Token/.test(e.message),
+  );
+
+  // Clearing MUT returns to native mode and restores the remembered native account.
+  settings.mediaUserToken = "";
+  const restored = await account();
+  assert.equal(restored?.name, "tok1");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(configures.at(-1)?.authMode, "native");
 });

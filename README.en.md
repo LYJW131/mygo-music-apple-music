@@ -17,9 +17,9 @@ HE-AAC, and 256 kbps AAC across all 6 desktop platforms.
 >   Windows (x64 / arm64), and Linux (x64 / arm64).
 > - **Zero loopback audio listener & direct playback**: decryption and decoding run entirely in-process inside
 >   `amhelper` with no ffmpeg required. You **must** allow the plugin to start programs under **Plugins > Apple Music**.
-> - **Cleaner settings & smooth upgrade**: deprecated **Wrapper Address / Key / Account**, **Sign-in Source**, and
->   **Media User Token** settings have been removed (old values are safely ignored). Simply click Sign In with your
->   Apple ID.
+> - **Cleaner settings & smooth upgrade**: deprecated **Wrapper Address / Key / Account** and **Sign-in Source**
+>   settings have been removed (old values are safely ignored). Click Sign In with your Apple ID for lossless, or
+>   optionally paste a **Media User Token** for 256 kbps AAC playback.
 > - **Minimum app version**: requires MyGo Music `0.1.23` or later.
 
 ## Install and use
@@ -140,6 +140,18 @@ Others come from what a plugin is:
 **Audio Quality** in plugin settings supports **Hi-Res Lossless** (default, up to 24-bit/192 kHz ALAC), **Lossless** (up
 to 24-bit/48 kHz ALAC), **Dolby Atmos (Headphones / Speakers)**, **High Efficiency** (HE-AAC), and **High Quality**
 (256 kbps AAC), automatically falling back to the best available tier for each track.
+
+<a id="media-user-token"></a>
+
+## Optional: sign in with Media User Token only (256 kbps AAC)
+
+If your account uses passkeys/security keys, you prefer not to enter your Apple ID password, or you only need 256 kbps
+AAC, you can sign in with a browser `media-user-token` (handled purely in-process by the plugin):
+
+1. On [music.apple.com](https://music.apple.com) (signed in), open developer tools (F12) and copy `media-user-token`
+   under Application (Storage) > Cookies > `https://music.apple.com`.
+2. Paste it into **Plugins > Apple Music > Media User Token** (a full Cookie header also works). Filling it signs in
+   for 256 kbps AAC and uploaded songs; clearing it signs out and returns to native Apple ID lossless sign-in.
 
 ## Keeping up with MyGo Music
 

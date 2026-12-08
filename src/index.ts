@@ -44,14 +44,19 @@ const HELPER_CONFIG_KEYS = new Set([
   "matchSampleRate",
   "listeningHistory",
   "songCache",
+  "mediaUserToken",
 ]);
 
 export const setSetting = asked(async (p: { key: string; value: string }) => {
   if (p.key === "audioQuality" || p.key === "losslessQuality") {
     forgetLossless();
   }
+  if (p.key === "mediaUserToken") {
+    stopWarming();
+    acc.useGivenToken();
+  }
   // Deprecated keys from pre-hiro upgrades (source, wrapper, wrapperKey,
-  // wrapperAccount, mediaUserToken) are ignored cleanly.
+  // wrapperAccount) are ignored cleanly.
   if (HELPER_CONFIG_KEYS.has(p.key)) {
     await reconfigure();
   }

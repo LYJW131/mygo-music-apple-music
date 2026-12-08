@@ -90,9 +90,32 @@ export function onHelperEvent(listener: (ev: HelperEvent) => void): () => void {
   return () => listeners.delete(listener);
 }
 
+export type AuthMode = "native" | "mut";
+
+function parseMediaUserToken(raw: string): string {
+  let given = raw.trim();
+  const cookie = given.replace(/^cookie:\s*/i, "");
+  if (/(^|[\s;])media-user-token=/.test(cookie)) {
+    for (const part of cookie.split(";")) {
+      const at = part.indexOf("=");
+      if (at > 0 && part.slice(0, at).trim() === "media-user-token") {
+        given = decodeURIComponent(part.slice(at + 1).trim());
+        break;
+      }
+    }
+  }
+  return given.replace(/^"(.*)"$/, "$1").trim();
+}
+
+export function currentAuthMode(): AuthMode {
+  const given = parseMediaUserToken(host.setting("mediaUserToken"));
+  return given && !/[\s;,]/.test(given) ? "mut" : "native";
+}
+
 function buildConfig(): Record<string, unknown> {
   return {
     dataDir: host.dataDir,
+    authMode: currentAuthMode(),
     audioQuality: currentAudioQuality(),
     soundCheck: soundCheckEnabled(),
     matchSampleRate: matchSampleRateEnabled(),

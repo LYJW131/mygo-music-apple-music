@@ -1,6 +1,7 @@
-// Native Apple ID sign-in and account profile state.
-// Authentication, SAP signing, device provisioning, and FairPlay decryption
-// all run in-process inside amhelper via amcore-hiro-go.
+// Apple Music sign-in and account profile state.
+// Default sign-in uses the native Apple ID + 2FA window powered in-process by
+// amcore-hiro-go for lossless/Atmos playback. Optionally, pasting a
+// media-user-token in settings signs in directly in MUT mode (256 kbps AAC).
 
 import { reconfigure } from "./amhelper.ts";
 import { me, storefront } from "./api.ts";
@@ -19,6 +20,14 @@ import { signedIn } from "./session.ts";
 import type { Account } from "./types/music.ts";
 import { codeOf, fail, t } from "./util.ts";
 
+function cookieValue(cookie: string, name: string): string {
+  for (const part of cookie.split(";")) {
+    const at = part.indexOf("=");
+    if (at > 0 && part.slice(0, at).trim() === name) return decodeURIComponent(part.slice(at + 1).trim());
+  }
+  return "";
+}
+
 function keep(token: string): void {
   host.storage.set("mediaUserToken", token);
   host.storage.remove("storefront");
@@ -36,6 +45,42 @@ function forgetActive(): void {
   void reconfigure();
 }
 
+export function givenToken(): string {
+  let given = host.setting("mediaUserToken").trim();
+  const cookie = given.replace(/^cookie:\s*/i, "");
+  if (/(^|[\s;])media-user-token=/.test(cookie)) given = cookieValue(cookie, "media-user-token");
+  return given.replace(/^"(.*)"$/, "$1").trim();
+}
+
+export function useGivenToken(): void {
+  const given = givenToken();
+  const used = host.storage.get<string>("givenToken") ?? "";
+  if (given === used) {
+    // Re-apply the setting after a native sign-in was active, unless the
+    // listener explicitly signed out while this token was configured.
+    if (
+      given &&
+      host.storage.get<string>("mediaUserToken") !== given &&
+      host.storage.get<string>("givenTokenSignedOut") !== given
+    ) {
+      keep(given);
+    }
+    return;
+  }
+  if (given && /[\s;,]/.test(given)) {
+    throw fail("setup", t("That isn't a media-user-token: paste the value of the media-user-token cookie"));
+  }
+  if (given) {
+    host.storage.remove("givenTokenSignedOut");
+    host.storage.set("givenToken", given);
+    keep(given);
+    return;
+  }
+  host.storage.remove("givenToken");
+  host.storage.remove("givenTokenSignedOut");
+  if (used && host.storage.get<string>("mediaUserToken") === used) forgetActive();
+}
+
 let syncFailedAt = 0;
 const SYNC_RETRY_AFTER = 60 * 1000;
 
@@ -47,10 +92,11 @@ export function resetAccountSync(): void {
 /**
  * Restores an existing native Apple ID session from amhelper's local state
  * directory when the plugin has no active token in host.storage yet (e.g.
- * after upgrading or clearing storage), unless the listener explicitly signed out.
+ * after upgrading or clearing MUT), unless the listener explicitly signed out.
  */
 async function syncNativeAccount(): Promise<void> {
   migrateLegacyStorage();
+  if (givenToken()) return;
   const saved = storedNativeAccount();
   const active = host.storage.get<string>("mediaUserToken") ?? "";
   if (saved?.signedOut) {
@@ -76,6 +122,22 @@ async function syncNativeAccount(): Promise<void> {
 export async function signIn(): Promise<Account | null> {
   migrateLegacyStorage();
   resetAccountSync();
+  if (givenToken()) {
+    host.storage.remove("givenTokenSignedOut");
+    useGivenToken();
+    keep(givenToken());
+    try {
+      return await account();
+    } catch (e) {
+      if (codeOf(e) !== "signIn") throw e;
+      throw fail(
+        "setup",
+        t(
+          "Apple Music didn't accept the Media User Token in the settings. Paste a new one, or empty it to sign in with Apple ID.",
+        ),
+      );
+    }
+  }
   const got = await signInNative();
   rememberNativeAccount(got);
   keep(got.token);
@@ -88,6 +150,12 @@ export async function signIn(): Promise<Account | null> {
 }
 
 export function signOut(): void {
+  const active = host.storage.get<string>("mediaUserToken") ?? "";
+  if (active && active === givenToken()) {
+    host.storage.set("givenTokenSignedOut", active);
+    forgetActive();
+    return;
+  }
   markNativeSignedOut();
   forgetActive();
 }
@@ -115,6 +183,11 @@ async function profile(): Promise<Profile> {
 }
 
 export async function account(): Promise<Account | null> {
+  try {
+    useGivenToken();
+  } catch {
+    // Surfaced on setSetting / signIn; until then keep current state intact.
+  }
   await syncNativeAccount();
   if (!signedIn()) return null;
   const [sf, p] = await Promise.all([storefront(), profile()]);

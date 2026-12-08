@@ -43,11 +43,12 @@ and tests `amhelper` for all 6 desktop platforms (`darwin/arm64`, `darwin/amd64`
   start, pause, resume, seek, and end. TypeScript sends the guessed container (`prefetch.ts` `originOf`) and the
   `listeningHistory` setting.
 - `helper/`: `main.go` (`--remote`, `--signin-window`, and legacy HTTP entrypoint), `remote.go` (JSONL stdio RPC server
-  sharing a single `*ampapi.Client` and `*amcore.Manager` with in-process `amhelper.StartInProcess`), `signin_server.go`
-  - `signin_window.go` (ephemeral loopback callback + native `mygo/ui` Apple ID + 2FA window across all 6 desktop
-    platforms), `coverloopback.go` (lazy loopback proxy strictly for private blobstore playlist covers), `player.go`
-    (unit conversion over `amcore-hiro-go/player`), `standin.go` + `cmd/fakeapple` (offline AES-128-CBC E2E test stand-in
-    activated only when `AMHELPER_APPLE` is set).
+  sharing a single `*ampapi.Client` and `*amcore.Manager` with in-process `amhelper.StartInProcess`), `mut_playback.go`
+  and `internal/widevine/` (plugin-only in-process 256 kbps CENC AAC playback when signed in via manual `mediaUserToken`,
+  keeping `amcore-hiro-go` free of Widevine), `signin_server.go` and `signin_window.go` (ephemeral loopback callback +
+  native `mygo/ui` Apple ID + 2FA window across all 6 desktop platforms), `coverloopback.go` (lazy loopback proxy
+  strictly for private blobstore playlist covers), `player.go` (unit conversion over `amcore-hiro-go/player`),
+  `standin.go` + `cmd/fakeapple` (offline AES-128-CBC E2E test stand-in activated only when `AMHELPER_APPLE` is set).
 - **`amcore-hiro-go` single source of truth**: FairPlay DRM, Store provisioning/login, SAP signing, HLS parsing, TTML
   lyrics, AMP API, fMP4 decrypt/repair, `playback`, `player`, and `activity` belong exclusively in
   `github.com/SyngUp/amcore-hiro-go` (root + nested `player` module). Do not duplicate protocol or playback state
@@ -69,9 +70,9 @@ The bundle runs in MyGo's moejs runtime, not Node:
 - Erasable TypeScript only (no `enum`, `namespace`, parameter properties): `erasableSyntaxOnly` is on, as Node strips
   types. Relative imports end in `.ts`.
 - Errors the app should act on carry a code: `fail("signIn" | "setup" | "unavailable" | "unsupported", message)`.
-- `host.storage` keys: `nativeAccount`, `mediaUserToken`, `storefront`, `profile` (name and picture, a day), `devToken`,
-  `covers`. Deprecated keys (`wrapperAccount`, `givenToken`, `givenTokenSignedOut`, `sourceChecked`) are removed cleanly
-  on upgrade.
+- `host.storage` keys: `nativeAccount`, `givenToken`, `givenTokenSignedOut`, `mediaUserToken`, `storefront`, `profile`
+  (name and picture, a day), `devToken`, `covers`. Deprecated keys (`wrapperAccount`, `sourceChecked`) are removed
+  cleanly on upgrade.
 
 ## Conventions
 

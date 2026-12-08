@@ -124,6 +124,13 @@
         }
       ],
       "help": "Add plays to Recently Played and Replay."
+    },
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "type": "password",
+      "help": "Optional: paste a media-user-token to play 256 kbps AAC without signing in with Apple ID.",
+      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     }
   ],
   "navigation": [

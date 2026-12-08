@@ -49,11 +49,11 @@ function isNativeAccount(value: unknown): value is NativeAccount {
 }
 
 /**
- * Drops deprecated wrapper / manual-token storage keys from pre-hiro upgrades
- * cleanly so old installations never stall on stale state.
+ * Drops deprecated wrapper storage keys from pre-hiro upgrades cleanly so old
+ * installations never stall on stale state.
  */
 export function migrateLegacyStorage(): void {
-  for (const legacyKey of ["wrapperAccount", "givenToken", "givenTokenSignedOut", "sourceChecked"]) {
+  for (const legacyKey of ["wrapperAccount", "sourceChecked"]) {
     if (host.storage.get(legacyKey) !== undefined) {
       host.storage.remove(legacyKey);
     }

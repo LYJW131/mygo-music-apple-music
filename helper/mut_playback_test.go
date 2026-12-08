@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,5 +190,49 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 	badReg := h.call("play", map[string]any{"trackId": "999076", "kind": "catalog", "generation": 3})
 	if badReg.OK || badReg.Error == nil || badReg.Error.Code != "unavailable" {
 		t.Fatalf("failureType 3076 expected unavailable, got %+v", badReg)
+	}
+	if h.srv.mut.mediaHTTPCli == nil || h.srv.mut.mediaHTTPCli.Timeout != 0 {
+		t.Fatalf("MUT media HTTP client must not set overall Timeout, got %+v", h.srv.mut.mediaHTTPCli)
+	}
+}
+
+func TestMUTPipeCancelReturnsErrorNotEOF(t *testing.T) {
+	started := make(chan struct{})
+	rt := &pipeHandlerRoundTripper{
+		handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "audio/mp4")
+			_, _ = w.Write([]byte("partial-aac"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(started)
+			<-r.Context().Done()
+		}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://amhelper.internal/mut-aac/1.m4a", nil)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	resp, err := (&http.Client{Transport: rt}).Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer resp.Body.Close()
+
+	first := make([]byte, len("partial-aac"))
+	if _, err := io.ReadFull(resp.Body, first); err != nil {
+		t.Fatalf("ReadFull: %v", err)
+	}
+	<-started
+
+	cancel()
+
+	var buf [32]byte
+	_, err = resp.Body.Read(buf[:])
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read after cancel returned err = %v, want context.Canceled", err)
 	}
 }

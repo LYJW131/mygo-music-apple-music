@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -93,6 +94,7 @@ type mutActiveTrack struct {
 type mutAACPlayer struct {
 	ctx            context.Context
 	httpCli        *http.Client
+	mediaHTTPCli   *http.Client
 	amp            func() *ampapi.Client
 	mediaUserToken func() string
 
@@ -113,6 +115,19 @@ type mutAACPlayer struct {
 	opened    map[string]*mutOpenedMedia
 }
 
+func newMUTStreamClient(base *http.Client) *http.Client {
+	if base != nil && base.Transport != nil {
+		return &http.Client{Transport: base.Transport}
+	}
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = dialer.DialContext
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: tr}
+}
+
 func newMUTAACPlayer(
 	ctx context.Context,
 	httpCli *http.Client,
@@ -122,6 +137,7 @@ func newMUTAACPlayer(
 	p := &mutAACPlayer{
 		ctx:            ctx,
 		httpCli:        httpCli,
+		mediaHTTPCli:   newMUTStreamClient(httpCli),
 		amp:            amp,
 		mediaUserToken: mediaUserToken,
 		webPlaybackURL: mutWebPlaybackURL,
@@ -510,7 +526,11 @@ func (p *mutAACPlayer) fetchAACPlaylist(ctx context.Context, playlistURL string)
 		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
 	}
 	req.Header.Set("User-Agent", playerAgent)
-	resp, err := p.httpCli.Do(req)
+	client := p.mediaHTTPCli
+	if client == nil {
+		client = newMUTStreamClient(p.httpCli)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
 	}
@@ -693,7 +713,11 @@ func (p *mutAACPlayer) openMedia(ctx context.Context, mediaURL string) (*http.Re
 		return nil, err
 	}
 	req.Header.Set("User-Agent", playerAgent)
-	resp, err := p.httpCli.Do(req)
+	client := p.mediaHTTPCli
+	if client == nil {
+		client = newMUTStreamClient(p.httpCli)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -767,8 +791,10 @@ func (p *mutAACPlayer) handleStream(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 	)
-	if err != nil && ctx.Err() == nil {
-		log.Printf("mut aac %s: %v", id, err)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("mut aac %s: %v", id, err)
+		}
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -795,10 +821,22 @@ func (rt *pipeHandlerRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 		ready:  make(chan struct{}),
 		isHead: hreq.Method == http.MethodHead,
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		_ = pw.CloseWithError(err)
+	})
 	go func() {
 		defer func() {
+			stopCancel()
 			if rec := recover(); rec != nil {
 				rw.finish(fmt.Errorf("mut aac panic: %v", rec))
+				return
+			}
+			if err := ctx.Err(); err != nil {
+				rw.finish(err)
 				return
 			}
 			rw.finish(nil)

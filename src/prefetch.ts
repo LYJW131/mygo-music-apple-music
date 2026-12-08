@@ -1,9 +1,8 @@
 // Getting ready before the listener picks a song, so it starts at once.
 
-import { warmHelper } from "./amhelper.ts";
+import { rpc, warmHelper } from "./amhelper.ts";
 import { UA } from "./constants.ts";
-import { hasWrapper, wakeWrapper, wantsFairPlay, warmLossless } from "./lossless.ts";
-import { rpc } from "./amhelper.ts";
+import { warmLossless } from "./lossless.ts";
 import { playParams } from "./playback.ts";
 import { signedIn } from "./session.ts";
 import type { Track } from "./types/music.ts";
@@ -11,16 +10,6 @@ import { isCatalogID, sleep } from "./util.ts";
 
 const WARM_EVERY = 40 * 1000;
 let warmed = 0;
-
-const lossless = () => wantsFairPlay() && hasWrapper();
-
-const PLAYING = 10 * 60 * 1000;
-let playedAt = -Infinity;
-
-/** Wakes the wrapper while the listener is about, when lossless is enabled and nothing is playing. */
-export function wake(): void {
-  if (lossless() && Date.now() - playedAt > PLAYING) wakeWrapper();
-}
 
 const NEXT = 12;
 
@@ -90,14 +79,11 @@ export function listed(tracks: Track[], run?: Run, origin?: Origin): string[] {
 
 export const originOf = (id: string): Origin | undefined => lists.get(id)?.origin;
 
-/** Notes that playback is active so browsing doesn't needlessly wake a remote wrapper. */
-export function heard(): void {
-  playedAt = Date.now();
-}
+/** No-op hook retained for callers that mark active playback. */
+export function heard(): void {}
 
 /** Notes that song `id` started playing and warms audio traits for the next tracks on its page. */
 export function playing(id: string): void {
-  playedAt = Date.now();
   const list = lists.get(id)?.ids;
   if (!list) return;
   const at = list.indexOf(id);
@@ -106,9 +92,9 @@ export function playing(id: string): void {
 }
 
 export function warm(): void {
-  if (lossless()) warmLossless();
   if (!signedIn() || Date.now() - warmed < WARM_EVERY) return;
   warmed = Date.now();
+  warmLossless();
   warmHelper();
   for (const url of [
     "https://play.music.apple.com/",
@@ -131,7 +117,7 @@ const warming = new Set<string>();
 
 export function prefetch(tracks: Track[], run?: Run, origin?: Origin): void {
   const all = listed(tracks, run, origin);
-  if (!lossless() && !signedIn()) return;
+  if (!signedIn()) return;
   enqueue(all.slice(0, FIRST));
 }
 

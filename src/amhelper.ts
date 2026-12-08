@@ -1,21 +1,17 @@
 // amhelper --remote: the pure-Go helper shipped with the plugin (helper/).
-// Speaks line-framed JSONL over stdin/stdout for playback, hardware sample-rate
-// switching, Widevine L3 challenge/key parsing, FairPlay decryption, local or
-// remote wrapper management, and private blobstore cover proxying.
+// Speaks line-framed JSONL over stdin/stdout for native Apple ID sign-in,
+// in-process FairPlay ALAC/Atmos/AAC/HE-AAC playback, Sound Check loudness,
+// macOS hardware sample-rate switching, and lazy private playlist cover proxy.
 
 import { fail, type FailCode, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
-export type SourceMode = "wrapper" | "web";
-export type WrapperMode = "none" | "local" | "remote";
 
 export interface HelloResult {
   version: string;
   platform: string;
   arch: string;
-  localWrapperSupported: boolean;
-  httpPort: number;
-  httpSecret: string;
+  nativeSupported: boolean;
 }
 
 export type HelperEvent =
@@ -79,41 +75,9 @@ export function matchSampleRateEnabled(): boolean {
   return !/^(off|no|false|0)$/i.test(host.setting("matchSampleRate").trim());
 }
 
-export function currentSource(): SourceMode {
-  const mode = host.setting("source").trim().toLowerCase();
-  // Default ("") is wrapper (built-in or remote); explicit "web" chooses web sign-in.
-  if (mode === "web") return "web";
-  return "wrapper";
-}
-
-/** Whether this platform ships the built-in native lossless wrapper. */
-export function platformSupportsLocalWrapper(): boolean {
-  const arch = host.arch === "x64" ? "amd64" : host.arch;
-  return (
-    (host.platform === "darwin" && arch === "arm64") ||
-    (host.platform === "linux" && arch === "amd64") ||
-    (host.platform === "windows" && arch === "amd64")
-  );
-}
-
-/** The wrapper mode the settings mean: remote with an address, built-in without one. */
-export function currentWrapperMode(): WrapperMode {
-  if (currentSource() !== "wrapper") return "none";
-  if (host.setting("wrapper").trim()) return "remote";
-  // When Sign-in Source is left at default (""), fall back to web sign-in on
-  // platforms without the built-in wrapper (or when amhelper reports it unavailable).
-  if (!host.setting("source").trim()) {
-    if (!platformSupportsLocalWrapper() || missing || (cachedHello && !cachedHello.localWrapperSupported)) {
-      return "none";
-    }
-  }
-  return "local";
-}
-
 const program = () => (host.platform === "windows" ? "bin/amhelper.exe" : "bin/amhelper");
 
 let session: Promise<HelperSession> | null = null;
-let cachedHello: HelloResult | null = null;
 let missing = false;
 const listeners = new Set<(ev: HelperEvent) => void>();
 
@@ -126,24 +90,9 @@ export function onHelperEvent(listener: (ev: HelperEvent) => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Whether a local or remote wrapper is configured/available for lossless playback. */
-export function hasWrapper(): boolean {
-  const mode = currentWrapperMode();
-  if (mode === "remote") return true;
-  if (mode === "local") return cachedHello ? cachedHello.localWrapperSupported : true;
-  return false;
-}
-
 function buildConfig(): Record<string, unknown> {
-  const wrapperMode = currentWrapperMode();
   return {
     dataDir: host.dataDir,
-    pluginDir: host.dir,
-    wrapperMode,
-    wrapperUrl: wrapperMode === "remote" ? host.setting("wrapper").trim() : "",
-    wrapperKey: wrapperMode === "remote" ? host.setting("wrapperKey").trim() : "",
-    wrapperAccount: wrapperMode === "remote" ? host.setting("wrapperAccount").trim() : "",
-    manualUserToken: wrapperMode === "remote" && !!host.setting("mediaUserToken").trim(),
     audioQuality: currentAudioQuality(),
     soundCheck: soundCheckEnabled(),
     matchSampleRate: matchSampleRateEnabled(),
@@ -273,7 +222,7 @@ async function start(): Promise<HelperSession> {
   missing = false;
   const s: HelperSession = {
     proc,
-    hello: { version: "", platform: "", arch: "", localWrapperSupported: false, httpPort: 0, httpSecret: "" },
+    hello: { version: "", platform: "", arch: "", nativeSupported: false },
     nextId: 1,
     pending: new Map(),
     lastConfig: "",
@@ -282,7 +231,6 @@ async function start(): Promise<HelperSession> {
   try {
     const hello = await sendRaw<HelloResult>(s, "hello", {}, 5000);
     s.hello = hello;
-    cachedHello = hello;
     const cfg = buildConfig();
     const cfgJSON = JSON.stringify(cfg);
     await sendRaw(s, "configure", cfg, 10_000);

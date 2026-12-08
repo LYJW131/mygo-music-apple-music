@@ -18,22 +18,6 @@
   },
   "settings": [
     {
-      "key": "source",
-      "label": "Sign-in Source",
-      "type": "select",
-      "options": [
-        {
-          "value": "",
-          "label": "Wrapper (lossless)"
-        },
-        {
-          "value": "web",
-          "label": "Apple Music web sign-in (AAC only)"
-        }
-      ],
-      "help": "Wrapper: fill Wrapper Address for a remote wrapper; leave it empty for the built-in one."
-    },
-    {
       "key": "audioQuality",
       "label": "Audio Quality",
       "type": "select",
@@ -63,7 +47,7 @@
           "label": "High Efficiency (HE-AAC)"
         }
       ],
-      "help": "Highest quality available for the current source."
+      "help": "Highest quality available for each song."
     },
     {
       "key": "soundCheck",
@@ -140,31 +124,6 @@
         }
       ],
       "help": "Add plays to Recently Played and Replay."
-    },
-    {
-      "key": "wrapper",
-      "label": "Wrapper Address",
-      "help": "Remote wrapper only.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#lossless"
-    },
-    {
-      "key": "wrapperKey",
-      "label": "Wrapper Key",
-      "type": "password",
-      "help": "Remote wrapper only."
-    },
-    {
-      "key": "wrapperAccount",
-      "label": "Wrapper Account",
-      "help": "Remote wrapper only.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#wrapper-account"
-    },
-    {
-      "key": "mediaUserToken",
-      "label": "Media User Token",
-      "type": "password",
-      "help": "Web sign-in, or a remote wrapper's account.",
-      "link": "https://github.com/LYJW131/mygo-music-apple-music#media-user-token"
     }
   ],
   "navigation": [

@@ -1,9 +1,9 @@
 // Apple Music, for MyGo Music (`playback: "remote"`).
 // Catalog, library, playlists, charts, recommendations, stations, and synced
-// lyrics come from Apple Music's web-player API; playback, FairPlay/Widevine
-// decryption, Sound Check loudness, macOS hardware sample-rate switching, and
-// dual-mode local/remote wrapper management run in the bundled pure-Go
-// `bin/amhelper --remote` engine.
+// lyrics come from Apple Music's API; native Apple ID sign-in, FairPlay
+// decryption, Sound Check loudness, and macOS hardware sample-rate switching
+// run in-process inside the bundled pure-Go `bin/amhelper --remote` engine
+// powered by amcore-hiro-go.
 
 import * as acc from "./account.ts";
 import { reconfigure } from "./amhelper.ts";
@@ -13,18 +13,16 @@ import * as lib from "./library.ts";
 import { forgetLossless } from "./lossless.ts";
 import * as ly from "./lyrics.ts";
 import * as pg from "./pages.ts";
-import { heard, wake } from "./prefetch.ts";
+import { heard } from "./prefetch.ts";
 import * as rem from "./remote.ts";
 import * as se from "./search.ts";
 import * as st from "./stations.ts";
 import { stopWarming, warmLibrary } from "./warmup.ts";
-import { notHeld } from "./wrapperaccount.ts";
 
-function asked<P, R>(fn: (params: P) => R | Promise<R>, wakes = true): (params: P) => Promise<R> {
+function asked<P, R>(fn: (params: P) => R | Promise<R>): (params: P) => Promise<R> {
   const call = foreground(fn);
   return (params: P) => {
     warmLibrary();
-    if (wakes) wake();
     return call(params);
   };
 }
@@ -44,42 +42,16 @@ const HELPER_CONFIG_KEYS = new Set([
   "losslessQuality",
   "soundCheck",
   "matchSampleRate",
-  "source",
-  "wrapper",
-  "wrapperKey",
-  "wrapperAccount",
-  "mediaUserToken",
   "listeningHistory",
   "songCache",
 ]);
 
 export const setSetting = asked(async (p: { key: string; value: string }) => {
-  if (p.key === "wrapper" || p.key === "wrapperKey" || p.key === "source") {
-    acc.retryWrapper();
-    forgetLossless();
-  }
   if (p.key === "audioQuality" || p.key === "losslessQuality") {
     forgetLossless();
   }
-  if (p.key === "mediaUserToken") {
-    stopWarming();
-    acc.useGivenToken();
-  }
-  if (
-    p.key === "wrapper" ||
-    p.key === "wrapperKey" ||
-    p.key === "wrapperAccount" ||
-    p.key === "mediaUserToken" ||
-    p.key === "source"
-  ) {
-    stopWarming();
-    acc.retryWrapper();
-    try {
-      await acc.useWrapperAccount();
-    } catch (e) {
-      if (p.key === "wrapperAccount" && notHeld(e)) throw e;
-    }
-  }
+  // Deprecated keys from pre-hiro upgrades (source, wrapper, wrapperKey,
+  // wrapperAccount, mediaUserToken) are ignored cleanly.
   if (HELPER_CONFIG_KEYS.has(p.key)) {
     await reconfigure();
   }
@@ -108,7 +80,7 @@ export const playlists = asked(async () => {
 export const lyrics = asked((p: { id: string }) => {
   heard();
   return ly.lyrics(p);
-}, false);
+});
 export const album = asked(pg.album);
 export const artist = asked(pg.artist);
 export const playlist = asked(pg.playlist);
@@ -118,11 +90,11 @@ export const stations = asked(() => st.stations());
 export const stationNext = asked(st.stationNext);
 
 // MyGo Music `playback: "remote"` hooks (no `stream` or `played` exports).
-export const remotePlay = asked(rem.remotePlay, false);
-export const remotePause = asked(rem.remotePause, false);
-export const remoteResume = asked(rem.remoteResume, false);
-export const remoteSeek = asked(rem.remoteSeek, false);
-export const remoteVolume = asked(rem.remoteVolume, false);
+export const remotePlay = asked(rem.remotePlay);
+export const remotePause = asked(rem.remotePause);
+export const remoteResume = asked(rem.remoteResume);
+export const remoteSeek = asked(rem.remoteSeek);
+export const remoteVolume = asked(rem.remoteVolume);
 export const remoteState = () => rem.remoteState();
-export const remoteDevices = asked(() => rem.remoteDevices(), false);
-export const remoteUse = asked(rem.remoteUse, false);
+export const remoteDevices = asked(() => rem.remoteDevices());
+export const remoteUse = asked(rem.remoteUse);

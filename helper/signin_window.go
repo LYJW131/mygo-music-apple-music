@@ -1,4 +1,4 @@
-//go:build (darwin && arm64) || (linux && amd64) || (windows && amd64)
+//go:build darwin || linux || windows
 
 package main
 
@@ -6,20 +6,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func signInWindowSupported() bool { return true }
 
 type signInSessionInfo struct {
 	SessionID string `json:"sessionId"`
@@ -51,13 +51,6 @@ type signInStrings struct {
 	missingCredsErr string
 	missingCodeErr  string
 	networkErr      string
-	dlHeading       string
-	dlSubtitle      string
-	dlConnecting    string
-	dlDownloading   string
-	dlVerifying     string
-	dlExtracting    string
-	dlRetryBtn      string
 }
 
 func signInStringsFor(lang string) signInStrings {
@@ -65,7 +58,7 @@ func signInStringsFor(lang string) signInStrings {
 		return signInStrings{
 			windowTitle:     "登录 Apple Music",
 			heading:         "登录 Apple Music",
-			subtitle:        "使用 Apple ID 登录内置无损引擎。凭据仅发送至 Apple。",
+			subtitle:        "使用 Apple ID 直接登录，开箱播放无损与杜比全景声。凭据仅发送至 Apple。",
 			appleIDLabel:    "Apple ID",
 			passwordLabel:   "密码",
 			codeLabel:       "双重认证验证码",
@@ -81,19 +74,12 @@ func signInStringsFor(lang string) signInStrings {
 			missingCredsErr: "请输入 Apple ID 和密码。",
 			missingCodeErr:  "请输入 6 位验证码。",
 			networkErr:      "无法连接到本地登录服务，请重试。",
-			dlHeading:       "准备内置无损引擎",
-			dlSubtitle:      "首次使用内置无损引擎需下载运行时组件（约 32 MB），之后可长期复用。",
-			dlConnecting:    "正在连接 GitHub Release…",
-			dlDownloading:   "正在下载运行时组件…",
-			dlVerifying:     "正在校验文件完整性…",
-			dlExtracting:    "正在解压并安装…",
-			dlRetryBtn:      "重试",
 		}
 	}
 	return signInStrings{
 		windowTitle:     "Sign in to Apple Music",
 		heading:         "Sign in to Apple Music",
-		subtitle:        "Sign in with your Apple ID for built-in lossless playback. Credentials go only to Apple.",
+		subtitle:        "Sign in with your Apple ID for native lossless and Dolby Atmos playback. Credentials go only to Apple.",
 		appleIDLabel:    "Apple ID",
 		passwordLabel:   "Password",
 		codeLabel:       "Verification Code",
@@ -109,13 +95,6 @@ func signInStringsFor(lang string) signInStrings {
 		missingCredsErr: "Enter your Apple ID and password.",
 		missingCodeErr:  "Enter the 6-digit verification code.",
 		networkErr:      "Could not reach the local sign-in service. Try again.",
-		dlHeading:       "Preparing Built-in Lossless Engine",
-		dlSubtitle:      "Downloading the native runtime (~32 MB) once for built-in lossless playback.",
-		dlConnecting:    "Connecting to GitHub Release…",
-		dlDownloading:   "Downloading native runtime…",
-		dlVerifying:     "Verifying checksum…",
-		dlExtracting:    "Extracting runtime…",
-		dlRetryBtn:      "Retry",
 	}
 }
 
@@ -165,66 +144,35 @@ type signInCardMode int
 const (
 	cardModeForm signInCardMode = iota
 	cardModeExpired
-	cardModeDownload
 	cardModeSignedIn
 )
 
 type signInWindowState struct {
-	info         signInSessionInfo
-	infoErr      string
-	appleID      *ui.Signal[string]
-	password     *ui.Signal[string]
-	code         *ui.Signal[string]
-	needsCode    *ui.Signal[bool]
-	busy         *ui.Signal[bool]
-	signedIn     *ui.Signal[bool]
-	errText      *ui.Signal[string]
-	codePrompt   *ui.Signal[string]
-	runtimeReady *ui.Signal[bool]
-	dlActive     *ui.Signal[bool]
-	dlStage      *ui.Signal[string]
-	dlBytes      *ui.Signal[int64]
-	dlTotal      *ui.Signal[int64]
-	dlBps        *ui.Signal[float64]
-	dlErr        *ui.Signal[string]
-
-	mu       sync.Mutex
-	dlCancel context.CancelFunc
+	info       signInSessionInfo
+	infoErr    string
+	appleID    *ui.Signal[string]
+	password   *ui.Signal[string]
+	code       *ui.Signal[string]
+	needsCode  *ui.Signal[bool]
+	busy       *ui.Signal[bool]
+	signedIn   *ui.Signal[bool]
+	errText    *ui.Signal[string]
+	codePrompt *ui.Signal[string]
 }
 
-func newSignInWindowState(runtimeReady bool, info signInSessionInfo, infoErr string) *signInWindowState {
+func newSignInWindowState(info signInSessionInfo, infoErr string) *signInWindowState {
 	return &signInWindowState{
-		info:         info,
-		infoErr:      infoErr,
-		appleID:      ui.NewSignal(""),
-		password:     ui.NewSignal(""),
-		code:         ui.NewSignal(""),
-		needsCode:    ui.NewSignal(false),
-		busy:         ui.NewSignal(false),
-		signedIn:     ui.NewSignal(false),
-		errText:      ui.NewSignal(""),
-		codePrompt:   ui.NewSignal(""),
-		runtimeReady: ui.NewSignal(runtimeReady),
-		dlActive:     ui.NewSignal(false),
-		dlStage:      ui.NewSignal(""),
-		dlBytes:      ui.NewSignal(int64(0)),
-		dlTotal:      ui.NewSignal(int64(0)),
-		dlBps:        ui.NewSignal(float64(0)),
-		dlErr:        ui.NewSignal(""),
+		info:       info,
+		infoErr:    infoErr,
+		appleID:    ui.NewSignal(""),
+		password:   ui.NewSignal(""),
+		code:       ui.NewSignal(""),
+		needsCode:  ui.NewSignal(false),
+		busy:       ui.NewSignal(false),
+		signedIn:   ui.NewSignal(false),
+		errText:    ui.NewSignal(""),
+		codePrompt: ui.NewSignal(""),
 	}
-}
-
-func (st *signInWindowState) cancelDownload() {
-	st.mu.Lock()
-	cancelFn := st.dlCancel
-	st.mu.Unlock()
-	if cancelFn != nil {
-		cancelFn()
-	}
-}
-
-func formatBytesMB(n int64) string {
-	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
 }
 
 var (
@@ -261,7 +209,6 @@ func signInThemes() (*ui.Theme, *ui.Theme) {
 func renderSignInView(
 	st *signInWindowState,
 	tr signInStrings,
-	startRuntimeDownload func(),
 	submit func(),
 	quit func(),
 ) {
@@ -275,8 +222,6 @@ func renderSignInView(
 		switch {
 		case st.infoErr != "":
 			return cardModeExpired
-		case !st.runtimeReady.Get():
-			return cardModeDownload
 		case st.signedIn.Get():
 			return cardModeSignedIn
 		default:
@@ -292,19 +237,8 @@ func renderSignInView(
 	).Children(func() {
 		ui.Column().Key("layout").Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(16)).Children(func() {
 			ui.Column().Key("header").Style(s.Gap(6)).Children(func() {
-				ui.Text(func() string {
-					if !st.runtimeReady.Get() && st.infoErr == "" {
-						return tr.dlHeading
-					}
-					return tr.heading
-				}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(signInText))
-
-				ui.Text(func() string {
-					if !st.runtimeReady.Get() && st.infoErr == "" {
-						return tr.dlSubtitle
-					}
-					return tr.subtitle
-				}).Style(s.FontSize(12.5), s.TextColor(signInMuted), s.LineHeight(1.4))
+				ui.Text(tr.heading).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(signInText))
+				ui.Text(tr.subtitle).Style(s.FontSize(12.5), s.TextColor(signInMuted), s.LineHeight(1.4))
 			})
 
 			ui.Column().Key("card").Style(
@@ -321,102 +255,6 @@ func renderSignInView(
 					case cardModeExpired:
 						ui.Text(st.infoErr).Style(s.FontSize(13), s.TextColor(signInAccent), s.LineHeight(1.45))
 						ui.Button(tr.cancelBtn).Key("close-expired").OnClick(quit)
-
-					case cardModeDownload:
-						ui.Text(func() string {
-							switch st.dlStage.Get() {
-							case "downloading":
-								if st.dlBytes.Get() > 0 {
-									return tr.dlDownloading
-								}
-							case "verifying":
-								return tr.dlVerifying
-							case "extracting":
-								return tr.dlExtracting
-							}
-							return tr.dlConnecting
-						}).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(signInText))
-
-						dlFrac := ui.NewMemo(func() float64 {
-							stage := st.dlStage.Get()
-							if stage == "verifying" || stage == "extracting" {
-								return 1
-							}
-							total := st.dlTotal.Get()
-							if total <= 0 {
-								return 0
-							}
-							frac := float64(st.dlBytes.Get()) / float64(total)
-							if frac < 0 {
-								return 0
-							}
-							if frac > 1 {
-								return 1
-							}
-							return frac
-						})
-
-						const trackW float32 = 336
-						dlFillW := ui.NewMemo(func() float32 {
-							fillW := trackW * float32(dlFrac.Get())
-							if st.dlActive.Get() && st.dlTotal.Get() <= 0 && st.dlStage.Get() == "downloading" {
-								return trackW * 0.12
-							}
-							return fillW
-						})
-
-						ui.Box().Key("dl-track").Style(
-							s.Width(trackW),
-							s.Height(8),
-							s.Radius(4),
-							s.Background(signInHairline),
-						).Children(func() {
-							ui.Show(func() bool { return dlFillW.Get() > 0 }, func() {
-								ui.Box().Key("dl-fill").Style(
-									s.Width(dlFillW),
-									s.Height(8),
-									s.Radius(4),
-									s.Background(signInAccent),
-								)
-							})
-						})
-
-						dlDetail := ui.NewMemo(func() string {
-							total := st.dlTotal.Get()
-							dlBytes := st.dlBytes.Get()
-							switch {
-							case total > 0:
-								pct := int(dlFrac.Get()*100 + 0.5)
-								detail := fmt.Sprintf("%s / %s · %d%%", formatBytesMB(dlBytes), formatBytesMB(total), pct)
-								if st.dlStage.Get() == "downloading" {
-									if bps := st.dlBps.Get(); bps > 0 {
-										detail += fmt.Sprintf(" · %.1f MB/s", bps/(1024*1024))
-									}
-								}
-								return detail
-							case dlBytes > 0:
-								return formatBytesMB(dlBytes)
-							default:
-								return ""
-							}
-						})
-
-						ui.Show(func() bool { return dlDetail.Get() != "" }, func() {
-							ui.Text(dlDetail).Style(s.FontSize(12), s.TextColor(signInMuted))
-						})
-						ui.Show(func() bool { return st.dlErr.Get() != "" }, func() {
-							ui.Text(st.dlErr).Style(s.FontSize(12), s.TextColor(signInAccent), s.LineHeight(1.4))
-						})
-
-						ui.Row().Key("dl-actions").Style(s.Gap(10), s.Align(s.Center), s.Margin(4, 0, 0, 0)).Children(func() {
-							ui.Show(func() bool { return st.dlErr.Get() != "" && !st.dlActive.Get() }, func() {
-								ui.PrimaryButton(tr.dlRetryBtn).Key("dl-retry").Style(s.Grow(1)).OnClick(startRuntimeDownload)
-							})
-							ui.Button(tr.cancelBtn).Key("dl-cancel").OnClick(func() {
-								st.cancelDownload()
-								quit()
-							})
-						})
 
 					case cardModeSignedIn:
 						ui.Text(tr.signedInText).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(signInText))
@@ -514,9 +352,8 @@ func renderSignInView(
 	})
 }
 
-func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int {
+func runSignInWindow(loginURL, lang, appearance string) int {
 	tr := signInStringsFor(lang)
-	needsRuntime := strings.TrimSpace(dataDir) != "" && !nativeRuntimeInstalled(dataDir, pluginDir)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	info, err := fetchSignInInfo(ctx, loginURL)
@@ -526,7 +363,7 @@ func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int 
 		infoErr = tr.expiredText
 	}
 
-	st := newSignInWindowState(!needsRuntime, info, infoErr)
+	st := newSignInWindowState(info, infoErr)
 	submitClient := &http.Client{Timeout: 120 * time.Second}
 
 	mygo.App.SetName(tr.windowTitle)
@@ -539,46 +376,6 @@ func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int 
 		}
 
 		var win *mygo.Window
-
-		startRuntimeDownload := func() {
-			if st.runtimeReady.Peek() || st.dlActive.Peek() {
-				return
-			}
-			dlCtx, dlCancel := context.WithCancel(context.Background())
-			st.mu.Lock()
-			st.dlCancel = dlCancel
-			st.mu.Unlock()
-			st.dlActive.Set(true)
-			st.dlStage.Set("downloading")
-			st.dlBytes.Set(0)
-			st.dlTotal.Set(0)
-			st.dlBps.Set(0)
-			st.dlErr.Set("")
-
-			go func() {
-				err := downloadAndInstallNativeRuntime(dlCtx, dataDir, func(p runtimeDownloadProgress) {
-					win.Update(func() {
-						st.dlStage.Set(p.Stage)
-						st.dlBytes.Set(p.Downloaded)
-						st.dlTotal.Set(p.Total)
-						st.dlBps.Set(p.BytesPerSec)
-					})
-				})
-				dlCancel()
-				win.Update(func() {
-					st.mu.Lock()
-					st.dlCancel = nil
-					st.mu.Unlock()
-					st.dlActive.Set(false)
-					if err == nil {
-						st.runtimeReady.Set(true)
-						st.dlErr.Set("")
-					} else if !errors.Is(err, context.Canceled) {
-						st.dlErr.Set(err.Error())
-					}
-				})
-			}()
-		}
 
 		submit := func() {
 			if st.busy.Peek() || st.signedIn.Peek() || st.infoErr != "" {
@@ -662,7 +459,6 @@ func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int 
 		}
 
 		quit := func() {
-			st.cancelDownload()
 			mygo.App.Quit()
 		}
 
@@ -674,16 +470,12 @@ func runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir string) int 
 			MinHeight:       320,
 			BackgroundColor: "light-dark(#ffffff, #141416)",
 			Content: ui.View(func() {
-				renderSignInView(st, tr, startRuntimeDownload, submit, quit)
+				renderSignInView(st, tr, submit, quit)
 			}),
 		})
 		win.OnClose(func(*mygo.CloseEvent) {
-			st.cancelDownload()
 			mygo.App.Quit()
 		})
-		if needsRuntime && st.infoErr == "" {
-			startRuntimeDownload()
-		}
 		win.Show()
 		win.Focus()
 		if shotPath := strings.TrimSpace(os.Getenv("AMHELPER_SIGNIN_SHOT")); shotPath != "" {

@@ -50,7 +50,7 @@ test("exports what the app calls for playback: remote, and nothing else", async 
 });
 
 test("signed out, the library and playback ask to sign in before asking Apple", async () => {
-  const { api } = await load();
+  const { api } = await load({ withoutHelper: true });
   assert.equal(await api.account(), null);
   for (const call of [
     () => api.playlists(),
@@ -75,8 +75,8 @@ test("signed out, the library and playback ask to sign in before asking Apple", 
 });
 
 test("a media-user-token given in the settings signs in, and out once it's emptied", async () => {
-  const settings: Record<string, string> = { source: "web" };
-  const { api, storage } = await load({ settings, language: "en" });
+  const settings: Record<string, string> = {};
+  const { api, storage } = await load({ settings, language: "en", withoutHelper: true });
   settings.mediaUserToken = "Cookie: geo=US; media-user-token=AbC+/12=; itspod=55";
   await api.setSetting({ key: "mediaUserToken", value: settings.mediaUserToken });
   assert.equal(storage.get("mediaUserToken"), "AbC+/12=");
@@ -105,50 +105,34 @@ test("a media-user-token given in the settings signs in, and out once it's empti
   assert.equal(await api.account(), null);
 });
 
-test("a token signed in with another way stays when the setting is emptied", async () => {
-  const settings: Record<string, string> = { source: "web", mediaUserToken: "Old" };
+test("deprecated wrapper settings are ignored gracefully on upgrade", async () => {
+  const settings: Record<string, string> = {
+    source: "wrapper",
+    wrapper: "http://127.0.0.1:9",
+    wrapperKey: "secret",
+    wrapperAccount: "a@example.com",
+  };
   const storage = new Map<string, unknown>([
-    ["givenToken", "Old"],
-    ["mediaUserToken", "FromTheWindow"],
-  ]);
-  const { api } = await load({ settings, storage });
-  settings.mediaUserToken = "";
-  await api.setSetting({ key: "mediaUserToken", value: "" });
-  assert.equal(storage.get("mediaUserToken"), "FromTheWindow");
-  assert.equal(storage.has("givenToken"), false);
-});
-
-test("upgrading from 0.3.x with a Wrapper Address keeps the remote wrapper and its sign-in", async () => {
-  const settings: Record<string, string> = { wrapper: "http://127.0.0.1:9", wrapperAccount: "" };
-  const storage = new Map<string, unknown>([
-    ["wrapperAccount", { of: "http://127.0.0.1:9\n", token: "FromWrapper", next: 4e12 }],
-    ["mediaUserToken", "FromWrapper"],
+    ["wrapperAccount", { of: "remote\nhttp://127.0.0.1:9\n", token: "FromWrapper", next: 4e12 }],
   ]);
   const { api } = await load({ settings, storage, withoutHelper: true });
-  await api.setSetting({ key: "wrapperAccount", value: "" });
-  const remembered = storage.get("wrapperAccount") as Record<string, { of: string }>;
-  assert.equal(remembered["remote\nhttp://127.0.0.1:9\n"]?.of, "remote\nhttp://127.0.0.1:9\n");
-  assert.equal(storage.get("mediaUserToken"), "FromWrapper");
-
-  // Switching Sign-in Source to web sign-in drops the wrapper's account.
-  settings.source = "web";
-  await api.setSetting({ key: "source", value: "web" });
-  assert.equal(storage.get("mediaUserToken"), undefined);
+  for (const key of ["source", "wrapper", "wrapperKey", "wrapperAccount"]) {
+    await api.setSetting({ key, value: settings[key] });
+  }
+  assert.equal(await api.account(), null);
+  assert.equal(storage.has("wrapperAccount"), false);
 });
 
-test("a new listener without amhelper falls back to web sign-in when signing in", async () => {
-  const settings: Record<string, string> = {};
-  const storage = new Map<string, unknown>();
-  const { api } = await load({ settings, storage, withoutHelper: true, language: "en" });
+test("signing in on a platform without amhelper fails with unsupported", async () => {
+  const { api } = await load({ withoutHelper: true, language: "en" });
   await assert.rejects(
     () => api.signIn(),
-    (e: { code?: string; message?: string }) =>
-      e.code === "unsupported" && /can't show Apple's sign-in page/.test(e.message ?? ""),
+    (e: { code?: string; message?: string }) => e.code === "unsupported" && /needs amhelper/.test(e.message ?? ""),
   );
 });
 
 test("speaks the listener's language", async () => {
-  const { api } = await load({ language: "zh-CN" });
+  const { api } = await load({ language: "zh-CN", withoutHelper: true });
   await assert.rejects(() => api.remotePlay({ ids: ["ra.abc"], start: 0, position: 0 }), /Apple Music 无法播放这首歌/);
 });
 
@@ -157,7 +141,6 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   assert.equal(manifest.main, "index.js");
   assert.equal(manifest.playback, "remote");
   assert.equal(manifest.minAppVersion, "0.1.23");
-  // amhelper starts amdl-vz and the sign-in window itself; MyGo only ever starts amhelper.
   assert.deepEqual(manifest.permissions.process, ["bin/amhelper", "bin/amhelper.exe"]);
   const locale = JSON.parse(await readFile(join(dist, "locales/zh-CN.json"), "utf8")) as Record<string, string>;
   const source = await readFile(join(dist, "index.js"), "utf8");
@@ -172,12 +155,11 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   };
   const manifestSettings = manifest.settings as Setting[];
   const settings = manifestSettings.flatMap((s) => [s.label, s.help, ...(s.options ?? []).map((o) => o.label)]);
-  assert.ok(texts.length > 15);
+  assert.ok(texts.length > 10);
   for (const text of [...texts, ...titles, ...settings].filter(Boolean)) {
     assert.ok(locale[text!], `no Chinese for ${JSON.stringify(text)}`);
   }
 
-  // Verify the new remote playback select settings are valid menus.
   const audioQuality = manifestSettings.find((s) => s.key === "audioQuality")!;
   assert.equal(audioQuality.type, "select");
   assert.deepEqual(
@@ -196,22 +178,6 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   );
   assert.deepEqual(
     manifestSettings.map((s) => s.key),
-    [
-      "source",
-      "audioQuality",
-      "soundCheck",
-      "matchSampleRate",
-      "songCache",
-      "listeningHistory",
-      "wrapper",
-      "wrapperKey",
-      "wrapperAccount",
-      "mediaUserToken",
-    ],
-  );
-  const sourceSetting = manifestSettings.find((s) => s.key === "source")!;
-  assert.deepEqual(
-    sourceSetting.options!.map((o) => o.value),
-    ["", "web"],
+    ["audioQuality", "soundCheck", "matchSampleRate", "songCache", "listeningHistory", "mediaUserToken"],
   );
 });

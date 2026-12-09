@@ -1,4 +1,4 @@
-// Playback stream resolution lives in amhelper (amcore-go/playback). What
+// Playback stream resolution lives in amhelper (amcore-hiro-go/playback). What
 // remains here is the tiny bit the TypeScript control plane needs: which kind
 // of Apple Music ID a track is, and which quality setting to ask for.
 

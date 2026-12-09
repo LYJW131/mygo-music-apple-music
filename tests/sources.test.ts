@@ -1,6 +1,6 @@
 // Browsing pages (home, charts, album, artist, playlist, liked, search,
-// stations) record track origins and audioTraits for remote playback while
-// keeping background fetches quiet on the wrapper.
+// stations) record track origins for remote playback while keeping background
+// fetches quiet.
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -36,9 +36,7 @@ function makeMockHelper(): HostProcess {
               version: "2",
               platform: "linux",
               arch: "amd64",
-              localWrapperSupported: false,
-              httpPort: 1,
-              httpSecret: "s",
+              nativeSupported: true,
             },
           });
         } else if (req.method === "play") {
@@ -70,7 +68,7 @@ function makeMockHelper(): HostProcess {
     set: (k, v) => void storage.set(k, structuredClone(v)),
     remove: (k) => void storage.delete(k),
   },
-  setting: (key) => (key === "wrapper" ? "https://wrapper.example" : key === "source" ? "remote" : ""),
+  setting: () => "",
   t: (text) => text,
   language: () => "en",
   removeDataDir: () => {},
@@ -161,11 +159,9 @@ const api = await import("../src/index.ts");
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
-const minutes = async (n: number) => {
-  for (let left = n * 60_000; left > 0; left -= 10_000) {
-    mock.timers.tick(Math.min(left, 10_000));
-    await settle();
-  }
+const advance = async (ms: number) => {
+  mock.timers.tick(ms);
+  await settle();
 };
 
 test("album and playlist pages attach origin and pass only id, kind and quality to amhelper play", async () => {
@@ -184,26 +180,13 @@ test("album and playlist pages attach origin and pass only id, kind and quality 
   assert.equal(pre.params.trackId, "1201");
 });
 
-test("fetched in the background, nothing wakes the wrapper", async () => {
-  await minutes(11);
+test("background library fetches never emit legacy wake RPCs", async () => {
+  // Let background.ts's post-foreground quiet window expire under mocked timers.
+  await advance(2_000);
   rpcCalls.length = 0;
   await liked({ offset: 0 }, true);
   await libraryPlaylist("p.fav", true);
   await stations(undefined, true);
-  await settle();
-  assert.equal(rpcCalls.filter((c) => c.method === "wake").length, 0);
-});
-
-test("lyrics during playback keep the wrapper asleep while browsing", async () => {
-  await minutes(11);
-  rpcCalls.length = 0;
-  await api.stations({});
-  await settle();
-  assert.equal(rpcCalls.filter((c) => c.method === "wake").length, 1);
-  await api.lyrics({ id: "1200" });
-  rpcCalls.length = 0;
-  await minutes(4);
-  await api.home({});
   await settle();
   assert.equal(rpcCalls.filter((c) => c.method === "wake").length, 0);
 });

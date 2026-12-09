@@ -1,6 +1,6 @@
-// Wrapper wake and playback prefetching over amhelper --remote JSONL RPC:
-// browsing wakes a sleeping remote wrapper, playing suppresses wake calls,
-// and playing a track prefetches the next track in the queue.
+// Playback prefetching and browse-ahead warming over amhelper --remote JSONL RPC:
+// playing a track prefetches the next track in the queue and warms subsequent
+// catalog items without ever issuing legacy wrapper wake RPCs.
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -36,9 +36,7 @@ function makeMockHelper(): HostProcess {
               version: "2",
               platform: "linux",
               arch: "amd64",
-              localWrapperSupported: false,
-              httpPort: 1,
-              httpSecret: "s",
+              nativeSupported: true,
             },
           });
         } else if (req.method === "play") {
@@ -70,7 +68,7 @@ function makeMockHelper(): HostProcess {
     set: (k, v) => void storage.set(k, structuredClone(v)),
     remove: (k) => void storage.delete(k),
   },
-  setting: (key) => (key === "wrapper" ? "https://wrapper.example" : key === "source" ? "remote" : ""),
+  setting: () => "",
   t: (text) => text,
   language: () => "en",
   removeDataDir: () => {},
@@ -94,25 +92,11 @@ const api = await import("../src/index.ts");
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
-const minutes = async (n: number) => {
-  for (let left = n * 60_000; left > 0; left -= 10_000) {
-    mock.timers.tick(Math.min(left, 10_000));
-    await settle();
-  }
-};
-const wakes = () => rpcCalls.filter((x) => x.method === "wake");
 const tracks = (ids: string[]) =>
   ids.map((id) => ({ id, name: id }) as unknown as Parameters<typeof prefetch>[0][number]);
 const album = Array.from({ length: 10 }, (_, i) => String(1000 + i));
 
-test("browsing wakes the remote wrapper ahead of the first song", async () => {
-  await api.stations({});
-  await settle();
-  assert.equal(wakes().length, 1);
-});
-
-test("playing suppresses wrapper wake pings and prefetches the next track in queue", async () => {
-  await minutes(2);
+test("playing prefetches the next track in queue and never sends legacy wake RPCs", async () => {
   rpcCalls.length = 0;
   prefetch(tracks(album));
   await api.remotePlay({ ids: album, start: 0, position: 0 });
@@ -123,19 +107,12 @@ test("playing suppresses wrapper wake pings and prefetches the next track in que
   assert.equal(prefetched.length, 1);
   assert.equal(prefetched[0].params.trackId, "1001");
   assert.equal(prefetched[0].params.kind, "catalog");
-
-  // Browsing while songs are actively playing does not send wake RPCs.
-  rpcCalls.length = 0;
-  await minutes(3);
-  await api.stations({});
-  await settle();
-  assert.equal(wakes().length, 0);
+  assert.equal(rpcCalls.filter((x) => x.method === "wake").length, 0);
 });
 
-test("after playback stops for 11 minutes, browsing wakes the wrapper again", async () => {
+test("browsing stations stays quiet with zero legacy wake pings", async () => {
   rpcCalls.length = 0;
-  await minutes(11);
   await api.stations({});
   await settle();
-  assert.equal(wakes().length, 1);
+  assert.equal(rpcCalls.filter((x) => x.method === "wake").length, 0);
 });

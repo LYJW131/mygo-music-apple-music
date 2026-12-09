@@ -5,9 +5,9 @@ package player
 // The plugin end to end, without an Apple account: MyGo Music's own plugin
 // host loads the built plugin, which starts amhelper in --remote mode, and
 // drives remote playback (play, state, seek, volume, pause, resume) against
-// cmd/fakeapple standing in for a wrapper and Apple's CDN. scripts/e2e.ts
-// copies this file into a checkout of MyGo Music and runs it against both
-// minAppVersion and the newest release.
+// cmd/fakeapple standing in for Apple's FairPlay key/playlist endpoints and
+// CDN. scripts/e2e.ts copies this file into a checkout of MyGo Music and runs
+// it against both minAppVersion and the newest release.
 
 import (
 	"bufio"
@@ -30,6 +30,7 @@ const (
 )
 
 type fake struct {
+	Apple   string `json:"apple"`
 	Wrapper string `json:"wrapper"`
 }
 
@@ -60,7 +61,11 @@ func TestAppleMusicEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &f); err != nil {
 		t.Fatalf("fakeapple said %q: %v", line, err)
 	}
-	t.Setenv("AMHELPER_APPLE", f.Wrapper)
+	appleBase := f.Apple
+	if appleBase == "" {
+		appleBase = f.Wrapper
+	}
+	t.Setenv("AMHELPER_APPLE", appleBase)
 
 	// Not t.TempDir: on Windows amhelper, which keeps files here, may not have
 	// exited yet when the test ends, and the folder can't go until it has.
@@ -92,8 +97,6 @@ func TestAppleMusicEndToEnd(t *testing.T) {
 	defer p.Close()
 
 	for _, kv := range [][2]string{
-		{"source", "wrapper"},
-		{"wrapper", f.Wrapper},
 		{"listeningHistory", "off"},
 		{"soundCheck", "off"},
 		{"matchSampleRate", "off"},

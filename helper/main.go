@@ -1,14 +1,15 @@
-// Command amhelper is the pure-Go Apple Music playback & wrapper engine for
-// mygo-music-apple-music.
+// Command amhelper is the pure-Go (CGO_ENABLED=0) Apple Music playback and
+// native FairPlay engine for mygo-music-apple-music.
 //
-// In --remote mode it speaks line-framed JSONL over stdin/stdout, decodes and
-// plays FairPlay ALAC/Atmos, Widevine AAC-LC, and uploaded M4A tracks in-process
-// via amcore-go's player/audio (CGO_ENABLED=0), manages either a remote wrapper or
-// a local macOS Virtualization.framework amdl-vz runner, and serves a one-time
-// loopback 2FA sign-in page plus cached playlist covers.
+// In --remote mode it speaks line-framed JSONL over stdin/stdout, runs the
+// native amcore-hiro-go engine and amhelper purely in-process (zero loopback
+// TCP listener for audio), decodes and plays FairPlay ALAC/Hi-Res/Atmos/AAC/
+// HE-AAC and uploaded M4A tracks via amcore-hiro-go/player, hosts a native
+// Apple ID + 2FA sign-in window, and lazily serves cached private playlist
+// covers on loopback when needed by the host UI.
 //
 // Without --remote it preserves the legacy single-line stdin config -> HTTP
-// proxy contract by delegating directly to github.com/AMDL-Web/amcore-go/amhelper.
+// proxy contract by delegating directly to github.com/SyngUp/amcore-hiro-go/amhelper.
 package main
 
 import (
@@ -23,8 +24,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/AMDL-Web/amcore-go/amhelper"
-	"github.com/AMDL-Web/amcore-go/player/audio"
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
 )
 
 func main() {
@@ -33,8 +34,8 @@ func main() {
 	log.SetPrefix("amhelper ")
 
 	if isSignInWindowMode(os.Args[1:]) {
-		loginURL, lang, appearance, dataDir, pluginDir := parseSignInWindowArgs(os.Args[1:])
-		os.Exit(runSignInWindow(loginURL, lang, appearance, dataDir, pluginDir))
+		loginURL, lang, appearance := parseSignInWindowArgs(os.Args[1:])
+		os.Exit(runSignInWindow(loginURL, lang, appearance))
 	}
 
 	remote := flag.Bool("remote", false, "run JSONL stdio remote playback engine")
@@ -55,7 +56,7 @@ func isSignInWindowMode(args []string) bool {
 	return false
 }
 
-func parseSignInWindowArgs(args []string) (loginURL, lang, appearance, dataDir, pluginDir string) {
+func parseSignInWindowArgs(args []string) (loginURL, lang, appearance string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -75,25 +76,18 @@ func parseSignInWindowArgs(args []string) (loginURL, lang, appearance, dataDir, 
 			}
 		case strings.HasPrefix(arg, "--appearance="):
 			appearance = strings.TrimPrefix(arg, "--appearance=")
-		case arg == "--data-dir" || arg == "-data-dir":
+		case arg == "--data-dir" || arg == "-data-dir" || arg == "--plugin-dir" || arg == "-plugin-dir":
+			// Ignore deprecated flags kept only for backward compatibility.
 			if i+1 < len(args) {
 				i++
-				dataDir = args[i]
 			}
-		case strings.HasPrefix(arg, "--data-dir="):
-			dataDir = strings.TrimPrefix(arg, "--data-dir=")
-		case arg == "--plugin-dir" || arg == "-plugin-dir":
-			if i+1 < len(args) {
-				i++
-				pluginDir = args[i]
-			}
-		case strings.HasPrefix(arg, "--plugin-dir="):
-			pluginDir = strings.TrimPrefix(arg, "--plugin-dir=")
+		case strings.HasPrefix(arg, "--data-dir=") || strings.HasPrefix(arg, "--plugin-dir="):
+			continue
 		case !strings.HasPrefix(arg, "-") && loginURL == "":
 			loginURL = arg
 		}
 	}
-	return loginURL, lang, appearance, dataDir, pluginDir
+	return loginURL, lang, appearance
 }
 
 func runRemoteCLI() int {

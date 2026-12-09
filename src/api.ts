@@ -1,10 +1,10 @@
 // Apple's API at amp-api.music.apple.com, as the web player asks it.
 
 import { AMP, UA, WEB } from "./constants.ts";
+import { renewIfDue, renewRefused } from "./nativeaccount.ts";
 import { developerToken, needAccount, signedIn, userToken } from "./session.ts";
 import type { Body, Resource } from "./types/apple.ts";
 import { fail, t } from "./util.ts";
-import { inUse, renewIfDue, renewRefused } from "./wrapperaccount.ts";
 
 export type Params = Record<string, string | number | undefined | null> | null | undefined;
 
@@ -26,10 +26,7 @@ export function query(params: Params): string {
   return parts.length ? `?${parts.join("&")}` : "";
 }
 
-const signInAgain = () =>
-  inUse()
-    ? fail("setup", t("Apple Music didn't accept the token of the wrapper's account. Log it in to the wrapper again."))
-    : fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
+const signInAgain = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
 
 /** JSON from Apple, or null for an empty answer. */
 export async function request<T = Body>(
@@ -60,7 +57,7 @@ export async function request<T = Body>(
     if (res.status === 204 || res.status === 202) return null;
     const text = await res.text();
     if (res.status === 401 || res.status === 403) {
-      // A token from the wrapper may have been replaced by its own refresh.
+      // Ask amcore.Manager to mint a fresh token once before prompting re-login.
       if (mine && !renewed && (await renewRefused(mine))) {
         renewed = true;
         continue;
@@ -86,11 +83,7 @@ export async function request<T = Body>(
 export const api = <T = Body>(path: string, params?: Params, options?: RequestOptions) =>
   request<T>(AMP + path + query(params), options);
 
-/**
- * Apple's catalog, in the listener's storefront. The songs in it come with
- * the address of their lossless master playlist, which a song played lossless
- * starts from (lossless.ts).
- */
+/** Apple's catalog, in the listener's storefront. */
 export async function catalog<T = Body>(path: string, params?: Params, options?: RequestOptions) {
   return api<T>(
     `/v1/catalog/${await storefront()}${path}`,

@@ -1,8 +1,8 @@
 github.com/Eyevinn/mp4ff v0.64.0 h1:9uKPANQjulMzv13BiNVEI/JKUV4d9tko5XqJH2dsWbg=
 github.com/Eyevinn/mp4ff v0.64.0/go.mod h1:97zsDIJUiDTYqKpqq/b1K9foamxXmvsgE4GdPrPK3ks=
-github.com/SyngUp/amcore-hiro-go v1.0.0 h1:yVJQhjcIM/fY/v8yHWRshJCA9HjgW0Ax6b6cNdJf564=
+github.com/SyngUp/amcore-hiro-go v1.0.0 h1:y6cq/3+qgf+F2sHJ611+RydX7GifLSpQ+M2l0WszdGM=
 github.com/SyngUp/amcore-hiro-go v1.0.0/go.mod h1:+E0XjkIy5+NRFlmhM0jKFyqjtB4b6GAX+vd2oT8R+cY=
-github.com/SyngUp/amcore-hiro-go/player v1.0.0 h1:k0TDL1uJ+ea0LvMOm5pIu9+jRdJAu0oLJ1zWyvuiQOw=
+github.com/SyngUp/amcore-hiro-go/player v1.0.0 h1:DA660BEPwucp0xRve6yE9TPu5fhMLdDqZ9BEj+9fxZw=
 github.com/SyngUp/amcore-hiro-go/player v1.0.0/go.mod h1:F8zfSBFegO+eHIDfIEmMp6zKGZJtZ6dNmUlAyonZA1w=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=
 github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=

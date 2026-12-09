@@ -30,7 +30,7 @@ export async function home(): Promise<Browse> {
   if (recent.length) sections.push({ title: t("Recently Played"), tracks: recent.slice(0, 30) });
   // The app plays a section's songs from the one picked on. It loads home
   // again by itself, every hour, songs playing or not: what's on it is noted,
-  // and worked out only as it plays, so that it doesn't wake the wrapper.
+  // and worked out only as it plays, so that it doesn't wake the engine.
   for (const s of sections) shown(s.tracks ?? []);
   for (const rec of recommendations?.data ?? []) {
     const items = rec.relationships?.contents?.data ?? [];

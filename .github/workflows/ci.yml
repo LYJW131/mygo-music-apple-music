@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   # Release runs it too, and publishes only when it passes.
@@ -23,6 +24,7 @@ concurrency:
 jobs:
   changes:
     name: Changes
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.detect.outputs.code }}

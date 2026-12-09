@@ -75,22 +75,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          prev=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
-          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body > notes.md
-          if ! grep -q "^## What's Changed" notes.md; then
-            {
-              echo "## What's Changed"
-              echo
-              git log --no-merges --reverse --format=%H "${prev:+$prev..}$TAG" | while read -r commit; do
-                subject=$(git log -1 --format=%s "$commit")
-                [[ "$subject" == "chore(release)"* ]] && continue
-                echo "* $subject"
-                git log -1 --format=%b "$commit" | sed -E '/^(Co-Authored-By|Signed-off-by):/d' | sed 's/^/  /' | sed -e 's/[[:space:]]*$//' | cat -s
-              done
-              echo
-              cat notes.md
-            } > changed.md
-            mv changed.md notes.md
+          if [ -f ".github/release-notes/$TAG.md" ]; then
+            cp ".github/release-notes/$TAG.md" notes.md
+          else
+            prev=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" ${prev:+-f previous_tag_name="$prev"} -q .body > notes.md
+            if ! grep -q "^## What's Changed" notes.md; then
+              {
+                echo "## What's Changed"
+                echo
+                git log --no-merges --reverse --format=%H "${prev:+$prev..}$TAG" | while read -r commit; do
+                  subject=$(git log -1 --format=%s "$commit")
+                  [[ "$subject" == "chore(release)"* ]] && continue
+                  echo "* $subject"
+                  git log -1 --format=%b "$commit" | sed -E '/^(Co-Authored-By|Signed-off-by):/d' | sed 's/^/  /' | sed -e 's/[[:space:]]*$//' | cat -s
+                done
+                echo
+                cat notes.md
+              } > changed.md
+              mv changed.md notes.md
+            fi
           fi
           prerelease_flag=""
           if [[ "$TAG" == *-* ]]; then

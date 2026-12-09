@@ -70,7 +70,9 @@ func (ls *loginSession) finish(res loginOutcome) {
 func (ls *loginSession) closeServer() {
 	ls.finish(loginOutcome{SignedIn: false})
 	if ls.srv != nil {
-		_ = ls.srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = ls.srv.Shutdown(ctx)
 	}
 }
 
@@ -280,10 +282,13 @@ func (ls *loginSession) handleSubmit(w http.ResponseWriter, r *http.Request, s *
 		RefreshAt: tokenRefreshAtMs(tok.NextRefreshAt, now),
 	}
 	s.applySignedInToken(outcome.Token, region)
-	ls.finish(outcome)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	ls.finish(outcome)
 }
 
 func (s *remoteServer) removeLoginSession(sid string) *loginSession {

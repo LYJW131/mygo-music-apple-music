@@ -169,7 +169,8 @@ do](#limits) to propose newly unlocked features.
   endpoints are opened lazily only for uploaded private playlist covers or while the sign-in window is active. Local
   caches store keys, track metadata, played songs (2 GB default), and the last 20 played uploads.
 
-## License
+## Credits & License
 
-[AGPL-3.0](LICENSE). Powered by the pure-Go [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) engine. For
-personal listening with an Apple Music subscription; not affiliated with Apple.
+[AGPL-3.0](LICENSE). For personal listening with an Apple Music subscription; not affiliated with Apple.
+
+- Playback, native protocol, and lossless decryption are powered by [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), whose original implementation comes from [Hiro](https://github.com/SyngUp/Hiro) (named after [Hiro Shinosawa (篠澤広)](https://bangumi.tv/character/153582)).

@@ -115,6 +115,8 @@ MyGo Music 发新版本后，自动化流程会检查上游改动并跑实机测
 - 开启「使用收听历史记录」（默认开）时，`amhelper` 按真实播放位置向 Apple 上报播放记录，与网页版一致。
 - 音频流在 `amhelper` 进程内直接传输，不开放本地回环端口；仅在展示你上传的私人歌单封面或打开登录窗口时按需建立本机回环随机路径。本地缓存密钥、歌曲信息、播过的歌（默认最多 2 GB）与最近 20 首上传曲目。
 
-## 许可证
+## 致谢与许可证
 
-[AGPL-3.0](LICENSE)。底层播放与无损解密基于纯 Go [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 引擎。仅供有 Apple Music 订阅的个人收听，与 Apple 无关。
+[AGPL-3.0](LICENSE)。仅供有 Apple Music 订阅的个人收听，与 Apple 无关。
+
+- 底层播放、原生协议与无损解密由纯 Go 库 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 提供，其原始实现来自 [Hiro](https://github.com/SyngUp/Hiro)（项目名来自 [Hiro Shinosawa (篠澤広)](https://bangumi.tv/character/153582)）。

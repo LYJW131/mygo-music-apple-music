@@ -149,7 +149,7 @@ func newMUTAACPlayer(
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+mutStreamPrefix+"{file}", p.handleStream)
-	p.rt = &pipeHandlerRoundTripper{handler: mux}
+	p.rt = amhelper.NewInProcessRoundTripper(mux)
 	return p
 }
 
@@ -269,7 +269,7 @@ func (p *mutAACPlayer) Warm(ctx context.Context, adamID string) error {
 // probes MP4 loudness, and returns an in-process playback.Stream backed by
 // amcore-hiro-go/mp4's CENC decrypter.
 func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.Stream, error) {
-	if !isCatalogTrackID(adamID) {
+	if !ampapi.IsCatalogID(adamID) {
 		return nil, &rpcError{Code: "unavailable", Message: "Apple Music won't play this song"}
 	}
 	var (
@@ -413,56 +413,33 @@ func (p *mutAACPlayer) resolveEntry(ctx context.Context, adamID string, force bo
 	return ent, nil
 }
 
-func (p *mutAACPlayer) postWebPlaybackJSON(ctx context.Context, endpoint, mut string, payload any, out any) error {
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	amp := p.amp()
-	devTok, err := amp.DeveloperToken(ctx)
-	if err != nil {
-		return &rpcError{Code: "unavailable", Message: fmt.Sprintf("developer token: %v", err)}
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+devTok)
-		req.Header.Set("X-Apple-Music-User-Token", mut)
-		req.Header.Set("Origin", "https://music.apple.com")
-		req.Header.Set("Referer", "https://music.apple.com/")
-		req.Header.Set("User-Agent", playerAgent)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := p.httpCli.Do(req)
-		if err != nil {
-			return &rpcError{Code: "unavailable", Message: err.Error()}
-		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			return &rpcError{Code: "unavailable", Message: rerr.Error()}
-		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			if fresh, ferr := amp.RefreshDeveloperToken(ctx, devTok); ferr == nil && fresh != "" {
-				devTok = fresh
-				continue
-			}
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the sign-in."}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &rpcError{Code: "unavailable", Message: fmt.Sprintf("Apple Music HTTP %d", resp.StatusCode)}
-		}
-		if err := json.Unmarshal(body, out); err != nil {
-			return &rpcError{Code: "unavailable", Message: fmt.Sprintf("decode Apple Music reply: %v", err)}
-		}
+func mapMUTPlaybackError(err error) error {
+	if err == nil {
 		return nil
 	}
-	return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the sign-in."}
+	var re *rpcError
+	if errors.As(err, &re) {
+		return re
+	}
+	var pe ampapi.PlaybackError
+	if errors.As(err, &pe) {
+		switch {
+		case pe.UserTokenRejected():
+			return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the Media User Token."}
+		case pe.UnavailableInRegion():
+			return &rpcError{Code: "unavailable", Message: "This song isn't available in your country or region"}
+		default:
+			msg := strings.TrimSpace(pe.CustomerMessage)
+			if msg == "" {
+				msg = fmt.Sprintf("Apple Music rejected playback (failureType %s)", pe.FailureType)
+			}
+			return &rpcError{Code: "unavailable", Message: msg}
+		}
+	}
+	if ampapi.IsUserTokenRejected(err) {
+		return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the sign-in."}
+	}
+	return &rpcError{Code: "unavailable", Message: err.Error()}
 }
 
 func (p *mutAACPlayer) fetchWebPlayback(ctx context.Context, mut, adamID string) (string, error) {
@@ -477,14 +454,14 @@ func (p *mutAACPlayer) fetchWebPlayback(ctx context.Context, mut, adamID string)
 			} `json:"assets"`
 		} `json:"songList"`
 	}
-	if err := p.postWebPlaybackJSON(ctx, p.webPlaybackURL, mut, map[string]string{
+	if err := p.amp().PostWebPlayback(ctx, p.webPlaybackURL, mut, map[string]string{
 		"salableAdamId": adamID,
 		"language":      "en-US",
 	}, &out); err != nil {
-		return "", err
+		return "", mapMUTPlaybackError(err)
 	}
-	if err := classifyPlaybackFailure(out.FailureType, out.CustomerMessage); err != nil {
-		return "", err
+	if err := ampapi.CheckPlaybackError(out.FailureType, out.CustomerMessage); err != nil {
+		return "", mapMUTPlaybackError(err)
 	}
 	if len(out.SongList) == 0 {
 		return "", &rpcError{Code: "unavailable", Message: "Apple Music has no AAC of this song"}
@@ -499,25 +476,6 @@ func (p *mutAACPlayer) fetchWebPlayback(ctx context.Context, mut, adamID string)
 		}
 	}
 	return "", &rpcError{Code: "unavailable", Message: "Apple Music has no AAC of this song"}
-}
-
-func classifyPlaybackFailure(rawFT json.RawMessage, customerMsg string) error {
-	ft := strings.Trim(strings.TrimSpace(string(rawFT)), `"`)
-	if ft == "" || ft == "null" {
-		return nil
-	}
-	switch ft {
-	case "2002":
-		return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the Media User Token."}
-	case "3076", "3077":
-		return &rpcError{Code: "unavailable", Message: "This song isn't available in your country or region"}
-	default:
-		msg := strings.TrimSpace(customerMsg)
-		if msg == "" {
-			msg = fmt.Sprintf("Apple Music rejected playback (failureType %s)", ft)
-		}
-		return &rpcError{Code: "unavailable", Message: msg}
-	}
 }
 
 func (p *mutAACPlayer) fetchAACPlaylist(ctx context.Context, playlistURL string) (mutAACMedia, error) {
@@ -635,7 +593,7 @@ func (p *mutAACPlayer) acquireContentKey(ctx context.Context, mut, adamID string
 		Status          int             `json:"status"`
 		License         string          `json:"license"`
 	}
-	if err := p.postWebPlaybackJSON(ctx, p.webLicenseURL, mut, map[string]any{
+	if err := p.amp().PostWebPlayback(ctx, p.webLicenseURL, mut, map[string]any{
 		"challenge":      base64.StdEncoding.EncodeToString(session.Challenge),
 		"uri":            media.KeyURI,
 		"key-system":     "com.widevine.alpha",
@@ -643,10 +601,10 @@ func (p *mutAACPlayer) acquireContentKey(ctx context.Context, mut, adamID string
 		"isLibrary":      false,
 		"user-initiated": true,
 	}, &out); err != nil {
-		return "", err
+		return "", mapMUTPlaybackError(err)
 	}
-	if err := classifyPlaybackFailure(out.FailureType, out.CustomerMessage); err != nil {
-		return "", err
+	if err := ampapi.CheckPlaybackError(out.FailureType, out.CustomerMessage); err != nil {
+		return "", mapMUTPlaybackError(err)
 	}
 	if strings.TrimSpace(out.License) == "" {
 		return "", &rpcError{Code: "unavailable", Message: fmt.Sprintf("Apple Music sent no license (status %d)", out.Status)}
@@ -730,7 +688,7 @@ func (p *mutAACPlayer) openMedia(ctx context.Context, mediaURL string) (*http.Re
 
 func (p *mutAACPlayer) handleStream(w http.ResponseWriter, r *http.Request) {
 	id, ok := strings.CutSuffix(r.PathValue("file"), ".m4a")
-	if !ok || !isCatalogTrackID(id) {
+	if !ok || !ampapi.IsCatalogID(id) {
 		http.Error(w, "invalid song", http.StatusBadRequest)
 		return
 	}
@@ -797,154 +755,4 @@ func (p *mutAACPlayer) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 		panic(http.ErrAbortHandler)
 	}
-}
-
-// pipeHandlerRoundTripper streams responses from an in-process http.Handler
-// over an io.Pipe without binding a loopback TCP socket.
-type pipeHandlerRoundTripper struct {
-	handler http.Handler
-}
-
-func (rt *pipeHandlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil {
-		return nil, errors.New("nil request")
-	}
-	pr, pw := io.Pipe()
-	ctx, cancel := context.WithCancel(req.Context())
-	hreq := req.Clone(ctx)
-	if hreq.URL != nil && hreq.RequestURI == "" {
-		hreq.RequestURI = hreq.URL.RequestURI()
-	}
-	rw := &mutPipeResponseWriter{
-		header: make(http.Header),
-		pw:     pw,
-		ready:  make(chan struct{}),
-		isHead: hreq.Method == http.MethodHead,
-	}
-	stopCancel := context.AfterFunc(ctx, func() {
-		err := ctx.Err()
-		if err == nil {
-			err = context.Canceled
-		}
-		_ = pw.CloseWithError(err)
-	})
-	go func() {
-		defer func() {
-			stopCancel()
-			if rec := recover(); rec != nil {
-				rw.finish(fmt.Errorf("mut aac panic: %v", rec))
-				return
-			}
-			if err := ctx.Err(); err != nil {
-				rw.finish(err)
-				return
-			}
-			rw.finish(nil)
-		}()
-		rt.handler.ServeHTTP(rw, hreq)
-	}()
-
-	select {
-	case <-rw.ready:
-	case <-ctx.Done():
-		cancel()
-		_ = pr.Close()
-		return nil, ctx.Err()
-	}
-
-	statusCode := rw.statusCode
-	if statusCode == 0 {
-		statusCode = http.StatusOK
-	}
-	hdr := rw.committedHeader
-	contentLength := int64(-1)
-	if cl := hdr.Get("Content-Length"); cl != "" {
-		if n, err := strconv.ParseInt(cl, 10, 64); err == nil && n >= 0 {
-			contentLength = n
-		}
-	}
-	if rw.isHead {
-		contentLength = 0
-		_ = pr.Close()
-	}
-	return &http.Response{
-		Status:        fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode)),
-		StatusCode:    statusCode,
-		Proto:         "HTTP/1.1",
-		ProtoMajor:    1,
-		ProtoMinor:    1,
-		Header:        hdr,
-		Body:          &mutCancelOnClose{ReadCloser: pr, cancel: cancel},
-		ContentLength: contentLength,
-		Request:       req,
-	}, nil
-}
-
-type mutPipeResponseWriter struct {
-	mu              sync.Mutex
-	header          http.Header
-	committedHeader http.Header
-	statusCode      int
-	wroteHeader     bool
-	isHead          bool
-	pw              *io.PipeWriter
-	ready           chan struct{}
-	readyOnce       sync.Once
-}
-
-func (w *mutPipeResponseWriter) Header() http.Header { return w.header }
-
-func (w *mutPipeResponseWriter) WriteHeader(code int) {
-	w.mu.Lock()
-	if w.wroteHeader {
-		w.mu.Unlock()
-		return
-	}
-	w.wroteHeader = true
-	w.statusCode = code
-	w.committedHeader = w.header.Clone()
-	w.mu.Unlock()
-	w.readyOnce.Do(func() { close(w.ready) })
-}
-
-func (w *mutPipeResponseWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	if !w.wroteHeader {
-		if w.header.Get("Content-Type") == "" && len(p) > 0 {
-			w.header.Set("Content-Type", http.DetectContentType(p))
-		}
-		w.wroteHeader = true
-		w.statusCode = http.StatusOK
-		w.committedHeader = w.header.Clone()
-		w.mu.Unlock()
-		w.readyOnce.Do(func() { close(w.ready) })
-	} else {
-		w.mu.Unlock()
-	}
-	if w.isHead {
-		return len(p), nil
-	}
-	return w.pw.Write(p)
-}
-
-func (w *mutPipeResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
-
-func (w *mutPipeResponseWriter) finish(err error) {
-	w.WriteHeader(http.StatusOK)
-	if err != nil {
-		_ = w.pw.CloseWithError(err)
-		return
-	}
-	_ = w.pw.Close()
-}
-
-type mutCancelOnClose struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-	once   sync.Once
-}
-
-func (r *mutCancelOnClose) Close() error {
-	r.once.Do(r.cancel)
-	return r.ReadCloser.Close()
 }

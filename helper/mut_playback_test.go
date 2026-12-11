@@ -18,6 +18,8 @@ import (
 
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 func makeTestCENCAAC(t *testing.T, key, iv []byte, packets int) []byte {
@@ -125,6 +127,10 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 	defer srv.Close()
 
 	h := newRPCTestHarness(t)
+	h.srv.ampCustomize = func(cfg *ampapi.Config) {
+		cfg.WebPlaybackURL = srv.URL + "/webPlayback"
+		cfg.AllowInsecureHTTP = true
+	}
 	h.srv.mut.webPlaybackURL = srv.URL + "/webPlayback"
 	h.srv.mut.allowInsecure = true
 	h.srv.mut.keyOverride = func(context.Context, string, mutAACMedia) (string, error) {
@@ -198,17 +204,15 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 
 func TestMUTPipeCancelReturnsErrorNotEOF(t *testing.T) {
 	started := make(chan struct{})
-	rt := &pipeHandlerRoundTripper{
-		handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "audio/mp4")
-			_, _ = w.Write([]byte("partial-aac"))
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
-			}
-			close(started)
-			<-r.Context().Done()
-		}),
-	}
+	rt := amhelper.NewInProcessRoundTripper(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mp4")
+		_, _ = w.Write([]byte("partial-aac"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

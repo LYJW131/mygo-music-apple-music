@@ -6,10 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,16 +436,45 @@ func TestCachedSongSkipsResolution(t *testing.T) {
 	}
 }
 
+type rewriteTransport struct {
+	target *url.URL
+	base   http.RoundTripper
+}
+
+func (rt *rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = rt.target.Scheme
+	clone.URL.Host = rt.target.Host
+	clone.Host = rt.target.Host
+	return rt.base.RoundTrip(clone)
+}
+
+func makeTestCoverPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 96, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
 func TestNativeLogin2FAErrorClassificationAndCoverProxy(t *testing.T) {
-	var gotCookie string
+	pngBytes := makeTestCoverPNG(t, 800, 800)
 	coverSrc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotCookie = r.Header.Get("Cookie")
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write([]byte("\xff\xd8\xff\xe0test-jpeg-bytes"))
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
 	}))
 	defer coverSrc.Close()
 
 	h := newRPCTestHarness(t)
+	targetURL, _ := url.Parse(coverSrc.URL)
+	h.srv.httpCli.Transport = &rewriteTransport{target: targetURL, base: coverSrc.Client().Transport}
 	auth := &fakeNativeAuth{}
 	h.srv.testAuth = auth
 
@@ -590,53 +624,57 @@ func TestNativeLogin2FAErrorClassificationAndCoverProxy(t *testing.T) {
 		t.Fatalf("signOut failed: %+v", so.Error)
 	}
 
-	// Cover RPC lazily starts loopback cover server + serves cached cover + rejects path traversal.
+	// Cover RPC lazily starts loopback cover server, downscales to 600px JPEG,
+	// enforces Apple blobstore SSRF whitelist, and rejects path traversal.
+	const (
+		blobUUID1 = "5194ccf7-8d6a-655b-b9e2-00ef5180ed89"
+		blobUUID2 = "aaaaaaaa-1111-2222-3333-444444444444"
+	)
+	blobURL1 := "https://store-030.blobstore.apple.com/sq/51/94/cc/" + blobUUID1 + "/image?sig=1"
+	blobURL2 := "https://store-031.blobstore.apple.com/sq/aa/bb/cc/" + blobUUID2 + "/image?sig=2"
+
 	covRes := h.call("cover", map[string]any{
-		"name":    "pl-cover.jpg",
-		"url":     coverSrc.URL + "/c.jpg",
-		"cookies": "media-user-token=abc",
+		"name": "cover-" + blobUUID1 + ".jpg",
+		"url":  blobURL1,
 	})
 	if !covRes.OK {
 		t.Fatalf("cover failed: %+v", covRes.Error)
-	}
-	if gotCookie != "media-user-token=abc" {
-		t.Fatalf("cover cookie = %q", gotCookie)
 	}
 	covURL := mustMap(t, covRes.Result)["url"].(string)
 	cResp, err := http.Get(covURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cData, _ := io.ReadAll(cResp.Body)
+	img1, err := jpeg.Decode(cResp.Body)
 	_ = cResp.Body.Close()
-	if cResp.StatusCode != http.StatusOK || !bytes.Contains(cData, []byte("test-jpeg-bytes")) {
-		t.Fatalf("GET cover = %d %q", cResp.StatusCode, cData)
+	if cResp.StatusCode != http.StatusOK || err != nil || img1.Bounds().Dx() != 600 || img1.Bounds().Dy() != 600 {
+		t.Fatalf("GET cover = status %d err=%v bounds=%v, want 600x600 JPEG", cResp.StatusCode, err, img1)
 	}
-	if badCov := h.call("cover", map[string]any{"name": "../evil.jpg", "url": coverSrc.URL}); badCov.OK {
+	if badCov := h.call("cover", map[string]any{"name": "../evil.jpg", "url": blobURL1}); badCov.OK {
 		t.Fatalf("expected path traversal rejection, got %+v", badCov)
+	}
+	if ssrfCov := h.call("cover", map[string]any{"name": "ssrf.jpg", "url": "https://evil.example.com/pic.jpg"}); ssrfCov.OK {
+		t.Fatalf("expected SSRF whitelist rejection, got %+v", ssrfCov)
 	}
 
 	// coverRegister RPC + lazy on-demand GET.
 	regRes := h.call("coverRegister", map[string]any{
 		"items": []map[string]any{
-			{"name": "lazy-cover.jpg", "url": coverSrc.URL + "/lazy.jpg", "cookies": "media-user-token=lazy"},
+			{"name": "cover-" + blobUUID2 + ".jpg", "url": blobURL2},
 		},
 	})
 	if !regRes.OK {
 		t.Fatalf("coverRegister failed: %+v", regRes.Error)
 	}
 	baseURL := mustMap(t, regRes.Result)["baseUrl"].(string)
-	lazyResp, err := http.Get(baseURL + "lazy-cover.jpg")
+	lazyResp, err := http.Get(baseURL + "cover-" + blobUUID2 + ".jpg")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lazyData, _ := io.ReadAll(lazyResp.Body)
+	img2, err := jpeg.Decode(lazyResp.Body)
 	_ = lazyResp.Body.Close()
-	if lazyResp.StatusCode != http.StatusOK || !bytes.Contains(lazyData, []byte("test-jpeg-bytes")) {
-		t.Fatalf("GET lazy cover = %d %q", lazyResp.StatusCode, lazyData)
-	}
-	if gotCookie != "media-user-token=lazy" {
-		t.Fatalf("lazy cover cookie = %q", gotCookie)
+	if lazyResp.StatusCode != http.StatusOK || err != nil || img2.Bounds().Dx() != 600 || img2.Bounds().Dy() != 600 {
+		t.Fatalf("GET lazy cover = status %d err=%v, want 600x600 JPEG", lazyResp.StatusCode, err)
 	}
 }
 

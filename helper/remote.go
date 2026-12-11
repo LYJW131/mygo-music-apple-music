@@ -74,9 +74,7 @@ func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error
 		if err != nil {
 			return nil, err
 		}
-		if rt := h.RoundTripper(); rt != nil {
-			return rt.RoundTrip(req)
-		}
+		return h.WrapTransport(t.base).RoundTrip(req)
 	}
 	base := t.base
 	if base == nil {
@@ -101,8 +99,9 @@ type remoteServer struct {
 	reporter      *activity.Reporter
 	mut           *mutAACPlayer
 
-	ampMu     sync.Mutex
-	ampClient *ampapi.Client
+	ampMu        sync.Mutex
+	ampClient    *ampapi.Client
+	ampCustomize func(*ampapi.Config)
 
 	nativeMu  sync.Mutex
 	nativeMgr *amcore.Manager
@@ -120,16 +119,16 @@ type remoteServer struct {
 	userToken     string
 	devToken      string
 	storefront    string
+	language      string
 	listenHistory bool
 	resolver      *playback.Resolver
 
 	loginMu       sync.Mutex
 	loginSessions map[string]*loginSession
 
-	coverMu       sync.Mutex
-	coverSrv      *coverServer
-	coverSources  map[string]coverSource
-	coverInflight map[string]*coverFlight
+	coverMu  sync.Mutex
+	coverSrv *amhelper.CoverServer
+	coverDir string
 
 	closeOnce sync.Once
 }
@@ -230,7 +229,7 @@ func (s *remoteServer) sharedAMPClient() *ampapi.Client {
 	if s.ampClient != nil {
 		return s.ampClient
 	}
-	s.ampClient = ampapi.NewClient(ampapi.Config{
+	cfg := ampapi.Config{
 		HTTPClient: s.httpCli,
 		DeveloperTokenProvider: func(_ context.Context, forceRefresh bool) (string, time.Time, error) {
 			if forceRefresh {
@@ -246,7 +245,11 @@ func (s *remoteServer) sharedAMPClient() *ampapi.Client {
 			}
 			return "", time.Time{}, nil
 		},
-	})
+	}
+	if s.ampCustomize != nil {
+		s.ampCustomize(&cfg)
+	}
+	s.ampClient = ampapi.NewClient(cfg)
 	return s.ampClient
 }
 
@@ -369,7 +372,7 @@ func (s *remoteServer) applySignedInToken(token, region string) {
 }
 
 func (s *remoteServer) ensurePlaybackLeaseAsync(trackID string) {
-	if s.isMUTMode() || !isCatalogTrackID(trackID) || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
+	if s.isMUTMode() || !ampapi.IsCatalogID(trackID) || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
 		return
 	}
 	s.nativeMu.Lock()
@@ -398,18 +401,6 @@ func (s *remoteServer) stopLease(selector string) {
 	}
 }
 
-func isCatalogTrackID(id string) bool {
-	if id == "" || len(id) > 20 {
-		return false
-	}
-	for _, r := range id {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func nativeRPCError(err error) *rpcError {
 	if err == nil {
 		return nil
@@ -418,25 +409,28 @@ func nativeRPCError(err error) *rpcError {
 	if errors.As(err, &re) {
 		return re
 	}
+	cat := amcore.ErrorCategory(err)
+	if cat == "" {
+		return nil
+	}
 	switch {
 	case errors.Is(err, amcore.ErrSessionExpired):
-		return &rpcError{Code: "signIn", Message: "Your Apple ID session expired. Sign in again."}
+		return &rpcError{Code: cat, Message: "Your Apple ID session expired. Sign in again."}
 	case errors.Is(err, amcore.ErrDeviceLimitReached):
-		return &rpcError{Code: "setup", Message: "This Apple ID reached Apple's 10-device limit (3058). Remove an unused device and try again."}
+		return &rpcError{Code: cat, Message: "This Apple ID reached Apple's 10-device limit (3058). Remove an unused device and try again."}
 	case errors.Is(err, amcore.ErrSubscriptionInactive):
-		return &rpcError{Code: "setup", Message: "An active Apple Music subscription is required."}
+		return &rpcError{Code: cat, Message: "An active Apple Music subscription is required."}
 	case errors.Is(err, amcore.ErrInvalidTwoStepCode):
-		return &rpcError{Code: "signIn", Message: "Invalid verification code. Try again."}
+		return &rpcError{Code: cat, Message: "Invalid verification code. Try again."}
 	case errors.Is(err, amcore.ErrLoginSessionNotFound):
-		return &rpcError{Code: "signIn", Message: "The verification session expired. Click Sign In to start again."}
+		return &rpcError{Code: cat, Message: "The verification session expired. Click Sign In to start again."}
 	case errors.Is(err, amcore.ErrCredentialsUnusable):
-		return &rpcError{Code: "setup", Message: "Enter your Apple ID and password."}
+		return &rpcError{Code: cat, Message: "Enter your Apple ID and password."}
 	case errors.Is(err, amcore.ErrNoAccount), errors.Is(err, amcore.ErrAccountNotFound):
-		return &rpcError{Code: "signIn", Message: "Sign in with your Apple ID again."}
-	case errors.Is(err, amcore.ErrAuthenticationFailed):
-		return &rpcError{Code: "signIn", Message: formatNativeAuthError(err)}
+		return &rpcError{Code: cat, Message: "Sign in with your Apple ID again."}
+	default:
+		return &rpcError{Code: cat, Message: formatNativeAuthError(err)}
 	}
-	return nil
 }
 
 func (s *remoteServer) writeJSONL(v any) {
@@ -521,7 +515,7 @@ func (s *remoteServer) Serve(in io.Reader) {
 func isSyncMethod(method string) bool {
 	switch method {
 	case "hello", "configure", "prefetch", "pause", "resume", "seek", "volume",
-		"state", "devices", "useDevice", "signOut", "nativeLoginStart", "wrapperLoginStart":
+		"state", "devices", "useDevice", "signOut", "nativeLoginStart":
 		return true
 	default:
 		return false
@@ -532,11 +526,10 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 	switch method {
 	case "hello":
 		return map[string]any{
-			"version":               remoteProtocolVersion,
-			"platform":              runtime.GOOS,
-			"arch":                  runtime.GOARCH,
-			"nativeSupported":       signInWindowSupported(),
-			"localWrapperSupported": signInWindowSupported(),
+			"version":         remoteProtocolVersion,
+			"platform":        runtime.GOOS,
+			"arch":            runtime.GOARCH,
+			"nativeSupported": signInWindowSupported(),
 		}, nil
 
 	case "configure":
@@ -658,7 +651,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		}
 		return map[string]any{"accounts": mgr.Accounts(), "mode": "native"}, nil
 
-	case "nativeStatus", "wrapperStatus":
+	case "nativeStatus":
 		mgr, err := s.ensureNativeManager()
 		if err != nil {
 			return map[string]any{"mode": "native", "ready": false, "regions": []string{}, "accounts": []amcore.AccountInfo{}}, nil
@@ -670,14 +663,14 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"accounts": mgr.Accounts(),
 		}, nil
 
-	case "nativeSignIn", "wrapperSignIn":
+	case "nativeSignIn":
 		var p struct {
 			Language string `json:"language"`
 		}
 		_ = decodeParams(raw, &p)
 		return s.showNativeSignIn(s.ctx, p.Language)
 
-	case "nativeLoginStart", "wrapperLoginStart":
+	case "nativeLoginStart":
 		ls, err := s.startLoginSession(s.testAuth)
 		if err != nil {
 			return nil, err
@@ -687,7 +680,7 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 			"sessionId": ls.id,
 		}, nil
 
-	case "nativeLoginWait", "wrapperLoginWait":
+	case "nativeLoginWait":
 		var p struct {
 			SessionID string `json:"sessionId"`
 			TimeoutMs int64  `json:"timeoutMs"`
@@ -800,14 +793,13 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 
 	case "cover":
 		var p struct {
-			Name    string `json:"name"`
-			URL     string `json:"url"`
-			Cookies string `json:"cookies"`
+			Name string `json:"name"`
+			URL  string `json:"url"`
 		}
 		if err := decodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		u, err := s.fetchAndStoreCover(s.ctx, p.Name, p.URL, p.Cookies)
+		u, err := s.fetchAndStoreCover(s.ctx, p.Name, p.URL)
 		if err != nil {
 			return nil, err
 		}
@@ -886,6 +878,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 
 	if dataDirChanged {
 		s.closeNativeLocked()
+		s.closeCoverServer()
 	}
 
 	resolver, err := s.newPlaybackResolver(dataDir)
@@ -918,27 +911,19 @@ type streamParams struct {
 	Duration int64  `json:"duration,omitempty"`
 }
 
-func (p *streamParams) effectiveKind() playback.Kind {
-	switch strings.ToLower(strings.TrimSpace(p.Kind)) {
-	case string(playback.KindUpload):
-		return playback.KindUpload
-	case string(playback.KindLibrary):
-		return playback.KindLibrary
-	case string(playback.KindRadio):
-		return playback.KindRadio
-	default:
-		if strings.HasPrefix(p.TrackID, "i.") {
-			return playback.KindUpload
-		}
-		if strings.HasPrefix(p.TrackID, "ra.") {
-			return playback.KindRadio
-		}
-		return playback.KindCatalog
-	}
+func (p *streamParams) cacheKey(quality string) string {
+	return fmt.Sprintf("%s|%s", p.TrackID, quality)
 }
 
-func (p *streamParams) cacheKey(quality string) string {
-	return fmt.Sprintf("%s|%s|%s", p.TrackID, p.effectiveKind(), quality)
+func (s *remoteServer) useMUTForTrack(p streamParams) bool {
+	if !s.isMUTMode() || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	if kind == string(playback.KindUpload) || kind == string(playback.KindRadio) {
+		return false
+	}
+	return ampapi.IsCatalogID(p.TrackID)
 }
 
 func activityContainer(p *streamParams) activity.Container {
@@ -958,8 +943,7 @@ func endReasonOrDefault(code int) int {
 }
 
 func (s *remoteServer) resolvePlayQuality(p streamParams) string {
-	kind := p.effectiveKind()
-	if s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == "" {
+	if s.useMUTForTrack(p) {
 		return "high"
 	}
 	quality := p.Quality
@@ -1021,9 +1005,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 		}
 		s.reporter.Start(activity.Song{ID: p.TrackID, Duration: act.Duration, Container: activityContainer(&p)}, act.Position, false)
 	}
-	if p.effectiveKind() == playback.KindCatalog {
-		s.ensurePlaybackLeaseAsync(p.TrackID)
-	}
+	s.ensurePlaybackLeaseAsync(p.TrackID)
 	return map[string]any{
 		"trackId":      p.TrackID,
 		"position":     act.Position.Milliseconds(),
@@ -1110,8 +1092,7 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	if p.TrackID == "" {
 		return nil, &rpcError{Code: "unavailable", Message: "trackId is required"}
 	}
-	kind := p.effectiveKind()
-	if s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == "" {
+	if s.useMUTForTrack(p) {
 		if err := s.mut.Warm(s.ctx, p.TrackID); err != nil {
 			return nil, err
 		}
@@ -1121,16 +1102,8 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	quality := p.Quality
-	if quality == "" {
-		quality = p.AudioQuality
-	}
-	if quality == "" {
-		s.cfgMu.Lock()
-		quality = s.audioQuality
-		s.cfgMu.Unlock()
-	}
-	if err := r.Warm(s.ctx, playback.Request{ID: p.TrackID, Kind: kind, Quality: quality, Ahead: true}); err != nil {
+	quality := s.resolvePlayQuality(p)
+	if err := r.Warm(s.ctx, playback.Request{ID: p.TrackID, Kind: playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))), Quality: quality, Ahead: true}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
@@ -1152,8 +1125,7 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 			Format:           player.Format{Codec: "aac"},
 		})
 	}
-	kind := p.effectiveKind()
-	useMUT := s.isMUTMode() && (kind == playback.KindCatalog || kind == playback.KindLibrary) && strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) == ""
+	useMUT := s.useMUTForTrack(p)
 	cacheQuality := quality
 	if useMUT {
 		cacheQuality = "high"
@@ -1184,7 +1156,12 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 		var r *playback.Resolver
 		r, err = s.playbackResolver()
 		if err == nil {
-			st, err = r.Resolve(resolveCtx, playback.Request{ID: p.TrackID, Kind: kind, Quality: quality, Ahead: ahead})
+			st, err = r.Resolve(resolveCtx, playback.Request{
+				ID:      p.TrackID,
+				Kind:    playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))),
+				Quality: quality,
+				Ahead:   ahead,
+			})
 		}
 	}
 	if err != nil {
@@ -1200,32 +1177,7 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 	if resolveCtx.Err() != nil {
 		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
-	info := player.LoudnessInfo(st.Loudness)
-	if info == nil {
-		info = &player.StreamInfo{}
-	}
-	info.Type = st.Type
-	info.Quality = st.Quality
-	info.NoAtmos = st.NoAtmos
-	info.BitRate = st.BitRate
-	info.SampleRate = st.SampleRate
-	info.BitDepth = st.BitDepth
-	info.Size = st.Size
-	return s.engine.OpenTrack(streamCtx, player.TrackRequest{
-		Key:              p.cacheKey(cacheQuality),
-		TrackID:          p.TrackID,
-		CacheID:          p.TrackID,
-		Quality:          st.Quality,
-		URL:              st.URL,
-		Headers:          st.Headers,
-		ExpectedDuration: st.Duration,
-		Info:             info,
-		Format: player.Format{
-			Codec:      st.Codec,
-			SampleRate: st.SampleRate,
-			BitDepth:   st.BitDepth,
-		},
-	})
+	return s.engine.OpenTrack(streamCtx, player.TrackRequestFromStream(p.cacheKey(cacheQuality), p.TrackID, st))
 }
 
 func decodeParams(raw json.RawMessage, out any) error {

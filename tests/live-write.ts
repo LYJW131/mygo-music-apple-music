@@ -1,18 +1,9 @@
-// Changes an account, against the real Apple Music: run only with
-// APPLE_MUSIC_WRITE_TOKEN_FILE, on an account kept for testing, and puts back
-// what it changes. Not part of npm test. Prints IDs and counts only: no
-// names, nothing that says whose the account is.
-//
-// A playlist made for the test is edited and deleted: three songs added,
-// renamed, the third moved to first, one taken out, each read back from Apple
-// itself, past what the plugin answers of its own changes. Whatever happens,
-// it's deleted at the end.
-//
-// Then two songs of an album, opened as the app opens it, are reported as
-// played, and the album shows first in Recently Played. Plays reported can't
-// be taken back: they stay in the test account's history.
+// Changes an account, against the real Apple Music via amhelper RPCs: run only
+// with APPLE_MUSIC_WRITE_TOKEN_FILE, on an account kept for testing, and puts
+// back what it changes. Not part of npm test.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import type { AmpPlaylistDTO } from "../src/types/apple.ts";
 
 const file = process.env.APPLE_MUSIC_WRITE_TOKEN_FILE;
 if (!file) throw new Error("Set APPLE_MUSIC_WRITE_TOKEN_FILE to a file holding a test account's media-user-token");
@@ -35,14 +26,12 @@ const storage = new Map<string, unknown>([["mediaUserToken", readFileSync(file, 
   },
 };
 
-const { allPages, me, first } = await import("../src/api.ts");
+const { ampCall } = await import("../src/api.ts");
 const lib = await import("../src/library.ts");
 const { playlist } = await import("../src/pages.ts");
 const { search } = await import("../src/search.ts");
-const { songID } = await import("../src/models.ts");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** Asks Apple every 10 s, for up to 3 minutes, until ok says it has caught up. */
 async function waitFor(what: string, ok: () => Promise<boolean>): Promise<void> {
   const t0 = Date.now();
   while (!(await ok())) {
@@ -52,11 +41,14 @@ async function waitFor(what: string, ok: () => Promise<boolean>): Promise<void> 
   console.log(`ok   ${what} (Apple read back after ${Math.round((Date.now() - t0) / 1000)} s)`);
 }
 
-/** What Apple says of the playlist, asked anew, past what the plugin keeps. */
 async function apple(id: string) {
-  const pl = first(await me(`/library/playlists/${id}`)).attributes ?? {};
-  const tracks = await allPages(`/v1/me/library/playlists/${id}/tracks`, { limit: 100 }, 100).catch(() => []);
-  return { name: pl.name ?? "", description: pl.description?.standard ?? "", songs: tracks.map(songID) };
+  const res = await ampCall<{ playlist?: AmpPlaylistDTO }>("ampPlaylist", { id }, { requireAuth: true });
+  const pl = res?.playlist;
+  return {
+    name: pl?.name ?? "",
+    description: pl?.description ?? "",
+    songs: (pl?.tracks ?? []).map((t) => t.id),
+  };
 }
 
 const found = await search({ query: "taylor swift", kind: "tracks", offset: 0 });
@@ -66,10 +58,12 @@ console.log("songs", songs.join(", "));
 
 const name = `[plugin test] playlist edits ${new Date().toISOString()}`;
 const description = "Made by the plugin's tests/live-write.ts, and deleted by it.";
-const made = first(
-  await me("/library/playlists", null, { method: "POST", body: { attributes: { name, description } } }),
+const created = await ampCall<{ playlist?: AmpPlaylistDTO }>(
+  "ampCreatePlaylist",
+  { name, description },
+  { requireAuth: true },
 );
-const id = made.id;
+const id = created.playlist!.id;
 console.log("made", id);
 let deleted = false;
 try {
@@ -98,12 +92,16 @@ try {
   deleted = true;
   assert.ok(!(await lib.playlists()).some((p) => p.id === id), "the plugin still lists it");
   await waitFor("it deleted", async () => {
-    const lists = await allPages("/v1/me/library/playlists", { limit: 100 }, 500);
-    return !lists.some((p) => p.id === id);
+    const res = await ampCall<{ playlists?: AmpPlaylistDTO[] }>(
+      "ampLibraryPlaylists",
+      { all: true },
+      { requireAuth: true },
+    );
+    return !(res?.playlists ?? []).some((p) => p.id === id);
   });
 } finally {
   if (!deleted) {
-    await me(`/library/playlists/${id}`, null, { method: "DELETE" }).then(
+    await ampCall("ampDeletePlaylist", { id }, { requireAuth: true }).then(
       () => console.log("deleted the test's playlist"),
       (e: Error) => console.log(`FAIL deleting the test's playlist ${id}: ${e.message}`),
     );

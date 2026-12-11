@@ -3,7 +3,7 @@
 // in-process FairPlay ALAC/Atmos/AAC/HE-AAC playback, Sound Check loudness,
 // macOS hardware sample-rate switching, and lazy private playlist cover proxy.
 
-import { fail, type FailCode, t } from "./util.ts";
+import { fail, type FailCode, parseMediaUserToken, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
 
@@ -16,11 +16,26 @@ export interface HelloResult {
 
 export type HelperEvent =
   | { event: "ended"; trackId: string; position: number; duration: number }
-  | { event: "error"; trackId?: string; code?: string; message: string };
+  | { event: "error"; trackId?: string; code?: string; message: string }
+  | {
+      event: "tokenRefreshed";
+      token: string;
+      region?: string;
+      account?: string;
+      accountId?: string;
+      next?: number;
+      refreshAt?: number;
+    };
 
 interface RpcError {
   code?: string;
   message?: string;
+  token?: string;
+  region?: string;
+  account?: string;
+  accountId?: string;
+  next?: number;
+  refreshAt?: number;
 }
 
 interface RpcEnvelope {
@@ -34,6 +49,12 @@ interface RpcEnvelope {
   duration?: number;
   code?: string;
   message?: string;
+  token?: string;
+  region?: string;
+  account?: string;
+  accountId?: string;
+  next?: number;
+  refreshAt?: number;
 }
 
 interface PendingCall {
@@ -92,21 +113,6 @@ export function onHelperEvent(listener: (ev: HelperEvent) => void): () => void {
 
 export type AuthMode = "native" | "mut";
 
-function parseMediaUserToken(raw: string): string {
-  let given = raw.trim();
-  const cookie = given.replace(/^cookie:\s*/i, "");
-  if (/(^|[\s;])media-user-token=/.test(cookie)) {
-    for (const part of cookie.split(";")) {
-      const at = part.indexOf("=");
-      if (at > 0 && part.slice(0, at).trim() === "media-user-token") {
-        given = decodeURIComponent(part.slice(at + 1).trim());
-        break;
-      }
-    }
-  }
-  return given.replace(/^"(.*)"$/, "$1").trim();
-}
-
 export function currentAuthMode(): AuthMode {
   const given = parseMediaUserToken(host.setting("mediaUserToken"));
   return given && !/[\s;,]/.test(given) ? "mut" : "native";
@@ -122,13 +128,15 @@ function buildConfig(): Record<string, unknown> {
     userToken: host.storage.get<string>("mediaUserToken") ?? "",
     devToken: host.storage.get<string>("devToken") ?? "",
     storefront: host.storage.get<string>("storefront") ?? "",
+    language: host.language() === "zh-CN" ? "zh-Hans-CN" : "en-US",
     listeningHistory: !/^(off|no|false|0)$/i.test(host.setting("listeningHistory").trim()),
     songCacheMB: host.setting("songCache").trim() === "off" ? -1 : Number(host.setting("songCache").trim() || 0),
   };
 }
 
 function toRpcError(err: RpcError | undefined, fallback: string): Error {
-  const msg = err?.message || fallback;
+  const rawMsg = err?.message || fallback;
+  const msg = typeof host !== "undefined" && host?.t ? host.t(rawMsg) : rawMsg;
   const code = err?.code;
   if (code === "signIn" || code === "setup" || code === "unavailable" || code === "unsupported") {
     return fail(code as FailCode, msg);
@@ -189,6 +197,23 @@ function startReadLoop(s: HelperSession): void {
             trackId: msg.trackId,
             position: msg.position ?? 0,
             duration: msg.duration ?? 0,
+          };
+          for (const cb of listeners) {
+            try {
+              cb(ev);
+            } catch {
+              // Listener errors must not break the reader loop.
+            }
+          }
+        } else if (msg.event === "tokenRefreshed" && typeof msg.token === "string") {
+          const ev: HelperEvent = {
+            event: "tokenRefreshed",
+            token: msg.token,
+            region: msg.region,
+            account: msg.account,
+            accountId: msg.accountId,
+            next: msg.next,
+            refreshAt: msg.refreshAt,
           };
           for (const cb of listeners) {
             try {

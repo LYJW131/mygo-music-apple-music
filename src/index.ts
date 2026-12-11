@@ -1,19 +1,16 @@
 // Apple Music, for MyGo Music (`playback: "remote"`).
-// Catalog, library, playlists, charts, recommendations, stations, and synced
-// lyrics come from Apple Music's API; native Apple ID sign-in, FairPlay
-// decryption, Sound Check loudness, and macOS hardware sample-rate switching
-// run in-process inside the bundled pure-Go `bin/amhelper --remote` engine
-// powered by amcore-hiro-go.
+// Catalog, library, playlists, charts, recommendations, stations, synced
+// lyrics, native Apple ID sign-in, FairPlay decryption, Sound Check loudness,
+// and macOS hardware sample-rate switching all run natively inside the bundled
+// pure-Go `bin/amhelper --remote` engine powered by amcore-hiro-go.
 
 import * as acc from "./account.ts";
 import { reconfigure } from "./amhelper.ts";
 import { foreground } from "./background.ts";
 import * as br from "./browse.ts";
 import * as lib from "./library.ts";
-import { forgetLossless } from "./lossless.ts";
 import * as ly from "./lyrics.ts";
 import * as pg from "./pages.ts";
-import { heard } from "./prefetch.ts";
 import * as rem from "./remote.ts";
 import * as se from "./search.ts";
 import * as st from "./stations.ts";
@@ -48,9 +45,6 @@ const HELPER_CONFIG_KEYS = new Set([
 ]);
 
 export const setSetting = asked(async (p: { key: string; value: string }) => {
-  if (p.key === "audioQuality" || p.key === "losslessQuality") {
-    forgetLossless();
-  }
   if (p.key === "mediaUserToken") {
     stopWarming();
     acc.useGivenToken();
@@ -82,10 +76,7 @@ export const playlists = asked(async () => {
   warmLibrary(1000);
   return lists;
 });
-export const lyrics = asked((p: { id: string }) => {
-  heard();
-  return ly.lyrics(p);
-});
+export const lyrics = asked(ly.lyrics);
 export const album = asked(pg.album);
 export const artist = asked(pg.artist);
 export const playlist = asked(pg.playlist);

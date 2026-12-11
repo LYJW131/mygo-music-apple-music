@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 const storage = new Map<string, unknown>([
-  ["devToken", `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`],
   ["mediaUserToken", "tok"],
   ["storefront", "us"],
 ]);
@@ -45,6 +44,12 @@ function makeMockHelper(): HostProcess {
             ok: true,
             result: { trackId: req.params.trackId, position: 0, duration: 180_000 },
           });
+        } else if (req.method === "ampStations") {
+          send({
+            id: req.id,
+            ok: true,
+            result: { personal: [], recent: [], stations: [] },
+          });
         } else {
           send({ id: req.id, ok: true, result: { ok: true } });
         }
@@ -74,14 +79,6 @@ function makeMockHelper(): HostProcess {
   removeDataDir: () => {},
   openURL: () => {},
   spawn: () => makeMockHelper(),
-};
-
-globalThis.fetch = async (input: string | URL | Request) => {
-  const url = String(input instanceof Request ? input.url : input);
-  if (url.includes("universal-activity-service")) return Response.json({});
-  if (url.includes("/v1/me/recent/radio-stations")) return Response.json({ data: [] });
-  if (url.includes("/v1/catalog/us/songs")) return Response.json({ data: [] });
-  return Response.json({});
 };
 
 mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-08T04:00:00Z") });

@@ -1,16 +1,15 @@
 // Remote playback hooks (`remotePlay`, `remotePause`, `remoteResume`,
 // `remoteSeek`, `remoteVolume`, `remoteState`, `remoteDevices`, `remoteUse`)
-// against a mock `amhelper --remote` JSONL process and mock Apple endpoints.
+// against a mock `amhelper --remote` JSONL process.
 
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { test } from "node:test";
 
-const storage = new Map<string, unknown>();
+const storage = new Map<string, unknown>([
+  ["mediaUserToken", "user"],
+  ["storefront", "us"],
+]);
 const settings: Record<string, string> = { audioQuality: "high" };
-const jwt = `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`;
-storage.set("devToken", jwt);
-storage.set("mediaUserToken", "user");
-storage.set("storefront", "us");
 
 interface RecordedRpc {
   method: string;
@@ -62,20 +61,12 @@ function createMockProcess(): HostProcess {
                 version: "2",
                 platform: "darwin",
                 arch: "arm64",
-                localWrapperSupported: true,
-                httpPort: 50001,
-                httpSecret: "sec",
+                nativeSupported: true,
               },
             });
             break;
           case "configure":
             send({ id: req.id, ok: true, result: { ok: true } });
-            break;
-          case "widevineChallenge":
-            send({ id: req.id, ok: true, result: { sessionId: "wv-1", challenge: "Y2hhbGxlbmdl" } });
-            break;
-          case "widevineKeys":
-            send({ id: req.id, ok: true, result: { keyHex: "aa".repeat(16) } });
             break;
           case "play": {
             if (playResponder) {
@@ -105,7 +96,7 @@ function createMockProcess(): HostProcess {
                 prevTrackId,
                 prevPosition,
                 wasPlaying,
-                format: { codec: req.params.kind === "alac" ? "alac" : "aac", sampleRate: 48000, bitDepth: 24 },
+                format: { codec: "aac", sampleRate: 48000, bitDepth: 24 },
               },
             });
             break;
@@ -203,63 +194,6 @@ function createMockProcess(): HostProcess {
   },
 };
 
-const MEDIA = "https://aod-ssl.itunes.apple.com/itunes-assets/a/mzaf_1.rmhq.aac.wa.mp4";
-const PLAYLIST = "https://aod-ssl.itunes.apple.com/itunes-assets/a/mzaf_1.rphq.aac.wa.m3u8";
-const KEY_URI = `data:text/plain;base64,${Buffer.alloc(16, 7).toString("base64")}`;
-const playlist = [
-  "#EXTM3U",
-  `#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",URI="${KEY_URI}"`,
-  `#EXT-X-MAP:URI="mzaf_1.rmhq.aac.wa.mp4",BYTERANGE="1006@0"`,
-  "#EXTINF:9.98458,",
-  "#EXT-X-BYTERANGE:342504@1006",
-  "mzaf_1.rmhq.aac.wa.mp4",
-].join("\n");
-const UPLOAD = "https://store-033.blobstore.apple.com/x/song.m4a?sig=2";
-const activitySent: Record<string, any>[] = [];
-
-mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
-  const url = String(input);
-  if (url === "https://universal-activity-service.itunes.apple.com/play") {
-    const parsed = JSON.parse(String(init?.body)) as { data: Record<string, any>[] };
-    activitySent.push(...parsed.data);
-    return Response.json({});
-  }
-  if (url.includes("/v1/catalog/us/songs/")) {
-    const id = url.match(/\/songs\/(\d+)/)![1];
-    return Response.json({
-      data: [
-        {
-          id,
-          type: "songs",
-          attributes: {
-            durationInMillis: 210_000,
-            audioTraits: ["lossless", "hi-res-lossless"],
-            extendedAssetUrls: { enhancedHls: `https://aod.itunes.apple.com/${id}.m3u8` },
-          },
-        },
-      ],
-    });
-  }
-  if (url.includes("webPlayback") && (JSON.parse(String(init?.body)) as { isLibrary?: boolean }).isLibrary) {
-    return Response.json({
-      songList: [{ assets: [{ URL: UPLOAD, metadata: { fileExtension: "m4a" } }] }],
-    });
-  }
-  if (url.includes("webPlayback")) {
-    return Response.json({ songList: [{ assets: [{ flavor: "28:ctrp256", URL: PLAYLIST }] }] });
-  }
-  if (url === PLAYLIST) return new Response(playlist);
-  if (url.includes("acquireWebPlaybackLicense")) {
-    return Response.json({ license: "bGljZW5zZQ==" });
-  }
-  throw new Error(`unexpected fetch ${url}`);
-});
-
-storage.set("resolved", {
-  "100": { m: MEDIA, k: "00".repeat(16), s: 200.5 },
-  "101": { m: MEDIA, k: "11".repeat(16), s: 180 },
-});
-
 const { remotePlay, remotePause, remoteResume, remoteSeek, remoteVolume, remoteState, remoteDevices, remoteUse } =
   await import("../src/remote.ts");
 
@@ -269,7 +203,6 @@ const flushAsync = async () => {
 
 test("remotePlay spawns bin/amhelper --remote, sends resolution to it, and prefetches ids[start+1]", async () => {
   rpcs.length = 0;
-  activitySent.length = 0;
   settings.audioQuality = "high";
 
   await remotePlay({ ids: ["200", "101"], start: 0, position: 5000 });
@@ -296,21 +229,17 @@ test("remotePlay spawns bin/amhelper --remote, sends resolution to it, and prefe
 
 test("pause, resume, seek, volume, devices, useDevice, and natural ended push event", async () => {
   rpcs.length = 0;
-  activitySent.length = 0;
 
   helperState.position = 30_400;
   await remotePause();
   await flushAsync();
-  assert.equal(activitySent.length, 0);
 
   await remoteResume();
   await flushAsync();
-  assert.equal(activitySent.length, 0);
 
   helperState.position = 45_200;
   await remoteSeek({ position: 90_800 });
   await flushAsync();
-  assert.equal(activitySent.length, 0);
 
   await remoteVolume({ percent: 72 });
   assert.equal(helperState.volume, 72);
@@ -323,7 +252,6 @@ test("pause, resume, seek, volume, devices, useDevice, and natural ended push ev
   pushEvent!({ event: "ended", trackId: "200", position: 9985, duration: 9985 });
   await flushAsync();
   assert.equal(await remoteState(), null);
-  assert.equal(activitySent.length, 0);
 });
 
 test("lossless resolution is one helper play call, and upload tracks send kind=upload", async () => {

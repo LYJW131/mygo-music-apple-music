@@ -5,7 +5,7 @@
 
 import { helperMissing, onHelperEvent, rpc } from "./amhelper.ts";
 import { type PlayStreamParams, playParams, streamKind } from "./playback.ts";
-import { type Origin, heard, originOf, playing } from "./prefetch.ts";
+import { type Origin, originOf, playing } from "./prefetch.ts";
 import { needAccount } from "./session.ts";
 import type { Device, RemoteState } from "./types/music.ts";
 import { fail, t } from "./util.ts";
@@ -146,7 +146,6 @@ export async function remotePlay({
   activeTrackId = trackId;
   queueIds = [...ids];
   queueIndex = start;
-  heard();
   playing(trackId);
   prefetchNext(ids[start + 1], gen);
 }

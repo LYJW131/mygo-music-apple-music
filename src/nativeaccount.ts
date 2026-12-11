@@ -1,7 +1,7 @@
 // Native Apple ID session lifecycle backed by the in-process amcore-hiro-go
 // engine inside amhelper --remote (`nativeSignIn`, `token`, `signOut`).
 
-import { helperMissing, reconfigure, rpc } from "./amhelper.ts";
+import { helperMissing, onHelperEvent, reconfigure, rpc } from "./amhelper.ts";
 import { fail, t } from "./util.ts";
 
 /** Cached native account state kept in host.storage ("nativeAccount"). */
@@ -170,3 +170,18 @@ export async function renewRefused(refused: string): Promise<boolean> {
   const got = await renew(true).catch(() => null);
   return !!got && got !== refused;
 }
+
+onHelperEvent((ev) => {
+  if (ev.event !== "tokenRefreshed" || !ev.token) return;
+  const cur = inUse();
+  if (!cur) return;
+  const next: NativeAccount = {
+    account: ev.account || cur.account,
+    accountId: ev.accountId || cur.accountId,
+    token: ev.token,
+    next: ev.refreshAt ?? askAt(ev.next ?? 0),
+  };
+  rememberNativeAccount(next);
+  host.storage.set("mediaUserToken", ev.token);
+  if (ev.region) host.storage.set("storefront", ev.region);
+});

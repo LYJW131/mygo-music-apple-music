@@ -4,7 +4,7 @@
 // media-user-token in settings signs in directly in MUT mode (256 kbps AAC).
 
 import { reconfigure } from "./amhelper.ts";
-import { me, storefront } from "./api.ts";
+import { ampCall, storefront } from "./api.ts";
 import { art } from "./artwork.ts";
 import { forgetLibrary } from "./library.ts";
 import {
@@ -17,16 +17,9 @@ import {
 } from "./nativeaccount.ts";
 import { resetRemoteState } from "./remote.ts";
 import { signedIn } from "./session.ts";
+import type { AmpProfileDTO } from "./types/apple.ts";
 import type { Account } from "./types/music.ts";
-import { codeOf, fail, t } from "./util.ts";
-
-function cookieValue(cookie: string, name: string): string {
-  for (const part of cookie.split(";")) {
-    const at = part.indexOf("=");
-    if (at > 0 && part.slice(0, at).trim() === name) return decodeURIComponent(part.slice(at + 1).trim());
-  }
-  return "";
-}
+import { codeOf, fail, parseMediaUserToken, t } from "./util.ts";
 
 function keep(token: string): void {
   host.storage.set("mediaUserToken", token);
@@ -46,10 +39,7 @@ function forgetActive(): void {
 }
 
 export function givenToken(): string {
-  let given = host.setting("mediaUserToken").trim();
-  const cookie = given.replace(/^cookie:\s*/i, "");
-  if (/(^|[\s;])media-user-token=/.test(cookie)) given = cookieValue(cookie, "media-user-token");
-  return given.replace(/^"(.*)"$/, "$1").trim();
+  return parseMediaUserToken(host.setting("mediaUserToken"));
 }
 
 export function useGivenToken(): void {
@@ -171,14 +161,13 @@ const PROFILE_KEPT = 24 * 60 * 60 * 1000;
 async function profile(): Promise<Profile> {
   const kept = host.storage.get<Profile>("profile");
   if (kept && Date.now() - kept.at < PROFILE_KEPT) return kept;
-  const [social, own] = await Promise.all([me("/social-profile").catch(() => null), me("/account").catch(() => null)]);
-  const a = social?.data?.[0]?.attributes;
+  const res = await ampCall<AmpProfileDTO>("ampProfile", {}, { requireAuth: true }).catch(() => null);
   const found: Profile = {
-    name: a?.name || undefined,
-    imageUrl: art(a?.artwork ?? own?.data?.[0]?.attributes?.avatarArtwork)?.replace("{size}x{size}", "300x300"),
+    name: res?.name || undefined,
+    imageUrl: res?.avatarUrl ? art({ url: res.avatarUrl })?.replace("{size}x{size}", "300x300") : undefined,
     at: Date.now(),
   };
-  if (social || own) host.storage.set("profile", found);
+  if (res) host.storage.set("profile", found);
   return found;
 }
 

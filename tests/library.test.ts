@@ -1,74 +1,114 @@
-// The listener's own playlists, as Apple's Recently Played gives them, by
-// their catalog ID: offline, against a stand-in for Apple.
+// The listener's own playlists opened by catalog ID vs unsaving editable playlists
+// through the amhelper AMP RPC contract.
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-// A developer token that runs out in a day, and a listener signed in.
-const jwt = `x.${btoa(JSON.stringify({ exp: Date.now() / 1000 + 86400 }))}.y`;
 const storage = new Map<string, unknown>([
-  ["devToken", jwt],
   ["mediaUserToken", "token"],
   ["storefront", "us"],
 ]);
-(globalThis as any).host = {
-  platform: "linux",
-  arch: "x64",
-  storage: {
-    get: (k: string) => storage.get(k),
-    set: (k: string, v: unknown) => void storage.set(k, v),
-    remove: (k: string) => void storage.delete(k),
-  },
-  setting: () => "",
-  t: (text: string) => text,
-  language: () => "en",
-  spawn: () => {
-    throw new Error("no programs here");
-  },
-};
-
-// Their own playlist, and one they saved from someone else, in the library
-// and by the catalog IDs they're shared under.
 const library: Record<string, { canEdit: boolean; catalog: string }> = {
   "p.mine": { canEdit: true, catalog: "pl.u-mine" },
   "p.theirs": { canEdit: false, catalog: "pl.u-theirs" },
-  "p.down": { canEdit: false, catalog: "pl.u-down" }, // the library doesn't answer
+  "p.down": { canEdit: false, catalog: "pl.u-down" },
 };
 const deleted: string[] = [];
-const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
-globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-  const url = new URL(String(input));
-  const path = url.pathname;
-  if (init?.method === "HEAD") return new Response(null);
-  let m = path.match(/^\/v1\/me\/library\/playlists\/(p\.\w+)(\/tracks)?$/);
-  if (m) {
-    if (init?.method === "DELETE") {
-      deleted.push(m[1]);
-      return new Response(null, { status: 204 });
-    }
-    if (m[2]) return new Response("", { status: 404 }); // no songs
-    if (m[1] === "p.down") return new Response("", { status: 503 });
-    const p = library[m[1]];
-    return json({ data: [{ id: m[1], type: "library-playlists", attributes: { name: m[1], canEdit: p.canEdit } }] });
-  }
-  m = path.match(/^\/v1\/catalog\/us\/playlists\/(pl\.[\w-]+)$/);
-  if (m) {
-    const lib = Object.entries(library).find(([, p]) => p.catalog === m![1])?.[0];
-    return json({
-      data: [
-        {
-          id: m[1],
-          type: "playlists",
-          attributes: { name: m[1] },
-          relationships: {
-            tracks: { data: [] },
-            library: { data: lib ? [{ id: lib, type: "library-playlists" }] : [] },
-          },
-        },
-      ],
-    });
-  }
-  return new Response("", { status: 404 });
-}) as typeof fetch;
+
+function makeMockHelper(): HostProcess {
+  const queue: string[] = [];
+  const waiters: ((line: string | null) => void)[] = [];
+  const send = (obj: unknown) => {
+    const line = JSON.stringify(obj);
+    const w = waiters.shift();
+    if (w) w(line);
+    else queue.push(line);
+  };
+  return {
+    pid: 1,
+    write: (text) => {
+      for (const raw of text.split("\n")) {
+        if (!raw.trim()) continue;
+        const req = JSON.parse(raw) as { id: number; method: string; params?: Record<string, any> };
+        switch (req.method) {
+          case "hello":
+            send({
+              id: req.id,
+              ok: true,
+              result: { version: "2", platform: "linux", arch: "amd64", nativeSupported: true },
+            });
+            break;
+          case "configure":
+            send({ id: req.id, ok: true, result: { ok: true } });
+            break;
+          case "ampPlaylist": {
+            const id = String(req.params?.id ?? "");
+            if (id === "pl.u-mine" || id === "p.mine") {
+              send({
+                id: req.id,
+                ok: true,
+                result: {
+                  playlist: { id: "p.mine", name: "p.mine", mine: true, saved: false, canEdit: true, tracks: [] },
+                },
+              });
+            } else if (id === "pl.u-theirs" || id === "pl.u-down") {
+              send({
+                id: req.id,
+                ok: true,
+                result: { playlist: { id, name: id, mine: false, saved: true, canEdit: false, tracks: [] } },
+              });
+            } else {
+              send({ id: req.id, ok: false, error: { code: "unavailable", message: "Apple Music doesn't have this" } });
+            }
+            break;
+          }
+          case "ampRemoveLibraryPlaylist": {
+            const id = String(req.params?.id ?? "");
+            const libId = id.startsWith("p.")
+              ? id
+              : (Object.entries(library).find(([, p]) => p.catalog === id)?.[0] ?? "");
+            if (libId && library[libId]?.canEdit) {
+              send({
+                id: req.id,
+                ok: false,
+                error: { code: "unsupported", message: "cannot remove editable playlist" },
+              });
+            } else {
+              if (libId) deleted.push(libId);
+              send({ id: req.id, ok: true, result: { ok: true } });
+            }
+            break;
+          }
+          default:
+            send({ id: req.id, ok: true, result: { ok: true } });
+        }
+      }
+    },
+    closeStdin: () => {},
+    readLine: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise((r) => waiters.push(r))),
+    wait: () => new Promise<number>(() => {}),
+    kill: () => {},
+    errorOutput: () => "",
+  };
+}
+
+(globalThis as { host?: Host }).host = {
+  platform: "linux",
+  arch: "x64",
+  dir: "/plugin",
+  dataDir: "/data",
+  storage: {
+    get: <T>(k: string) => (storage.has(k) ? (structuredClone(storage.get(k)) as T) : undefined),
+    set: (k, v) => void storage.set(k, structuredClone(v)),
+    remove: (k) => void storage.delete(k),
+  },
+  setting: () => "",
+  t: (text) => text,
+  language: () => "en",
+  removeDataDir: () => {},
+  openURL: () => {},
+  spawn: () => makeMockHelper(),
+};
 
 const { playlist } = await import("../src/pages.ts");
 const { savePlaylist } = await import("../src/library.ts");

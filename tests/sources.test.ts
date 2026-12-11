@@ -1,16 +1,25 @@
-// Browsing pages (home, charts, album, artist, playlist, liked, search,
-// stations) record track origins for remote playback while keeping background
-// fetches quiet.
+// Browsing pages (album, playlist, liked, stations) via amhelper AMP RPCs
+// record track origins for remote playback while keeping background fetches quiet.
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 const storage = new Map<string, unknown>([
-  ["devToken", `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`],
   ["mediaUserToken", "tok"],
   ["storefront", "us"],
 ]);
 const rpcCalls: { method: string; params: Record<string, any>; at: number }[] = [];
+
+const song = (id: string) => ({
+  id,
+  name: `Song ${id}`,
+  artistName: "Artist",
+  albumName: "Album",
+  duration: 200_000,
+  unavailable: false,
+});
+const songs = (from: number, n: number) => Array.from({ length: n }, (_, i) => song(String(from + i)));
+const ids = (from: number, n: number) => Array.from({ length: n }, (_, i) => String(from + i));
 
 function makeMockHelper(): HostProcess {
   const queue: string[] = [];
@@ -28,25 +37,54 @@ function makeMockHelper(): HostProcess {
         if (!raw.trim()) continue;
         const req = JSON.parse(raw) as { id: number; method: string; params: Record<string, any> };
         rpcCalls.push({ method: req.method, params: req.params, at: Date.now() });
-        if (req.method === "hello") {
-          send({
-            id: req.id,
-            ok: true,
-            result: {
-              version: "2",
-              platform: "linux",
-              arch: "amd64",
-              nativeSupported: true,
-            },
-          });
-        } else if (req.method === "play") {
-          send({
-            id: req.id,
-            ok: true,
-            result: { trackId: req.params.trackId, position: 0, duration: 200_000 },
-          });
-        } else {
-          send({ id: req.id, ok: true, result: { ok: true } });
+        switch (req.method) {
+          case "hello":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                version: "2",
+                platform: "linux",
+                arch: "amd64",
+                nativeSupported: true,
+              },
+            });
+            break;
+          case "play":
+            send({
+              id: req.id,
+              ok: true,
+              result: { trackId: req.params.trackId, position: 0, duration: 200_000 },
+            });
+            break;
+          case "ampAlbum": {
+            const id = String(req.params.id);
+            const from = id === "800" ? 1200 : 1500;
+            send({
+              id: req.id,
+              ok: true,
+              result: { album: { id, name: id, saved: false }, tracks: songs(from, 10) },
+            });
+            break;
+          }
+          case "ampPlaylist":
+            send({
+              id: req.id,
+              ok: true,
+              result: { playlist: { id: req.params.id, name: "Fav", tracks: songs(1600, 5) } },
+            });
+            break;
+          case "ampLibraryPlaylists":
+            send({ id: req.id, ok: true, result: { playlists: [], more: false } });
+            break;
+          case "ampLibrarySongs":
+            send({ id: req.id, ok: true, result: { tracks: songs(1600, 10), more: false } });
+            break;
+          case "ampStations":
+            send({ id: req.id, ok: true, result: { personal: [], recent: [], stations: [] } });
+            break;
+          default:
+            send({ id: req.id, ok: true, result: { ok: true } });
         }
       }
     },
@@ -77,75 +115,6 @@ function makeMockHelper(): HostProcess {
     if (!program.includes("amhelper")) throw new Error("no such program");
     return makeMockHelper();
   },
-};
-
-const song = (id: string) => ({
-  id,
-  type: "songs",
-  attributes: {
-    name: `Song ${id}`,
-    durationInMillis: 200_000,
-    playParams: { id, kind: "song" },
-    audioTraits: ["lossless"],
-    extendedAssetUrls: { enhancedHls: `https://aod.itunes.apple.com/${id}.m3u8` },
-  },
-});
-const songs = (from: number, n: number) => Array.from({ length: n }, (_, i) => song(String(from + i)));
-const ids = (from: number, n: number) => Array.from({ length: n }, (_, i) => String(from + i));
-
-let stationBatch = 0;
-const apple: [RegExp, (u: URL) => unknown][] = [
-  [/^\/v1\/catalog\/us\/charts$/, () => ({ results: { songs: [{ name: "Top Songs", data: songs(1000, 10) }] } })],
-  [/^\/v1\/me\/recommendations$/, () => ({ data: [] })],
-  [/^\/v1\/me\/recent\/played\/tracks$/, () => ({ data: songs(1100, 10) })],
-  [
-    /^\/v1\/catalog\/us\/albums\/(\d+)$/,
-    (u) => {
-      const id = u.pathname.split("/").pop()!;
-      const from = id === "800" ? 1200 : 1500;
-      if (u.searchParams.get("relate")) return { data: [{ id, type: "albums" }] };
-      return {
-        data: [{ id, type: "albums", attributes: { name: id }, relationships: { tracks: { data: songs(from, 10) } } }],
-      };
-    },
-  ],
-  [
-    /^\/v1\/catalog\/us\/playlists\/pl\.1$/,
-    () => ({
-      data: [
-        {
-          id: "pl.1",
-          type: "playlists",
-          attributes: { name: "P" },
-          relationships: { tracks: { data: songs(1400, 10) } },
-        },
-      ],
-    }),
-  ],
-  [/^\/v1\/me\/library\/songs$/, () => ({ data: songs(1600, 10) })],
-  [/^\/v1\/me\/library\/playlists$/, () => ({ data: [] })],
-  [
-    /^\/v1\/me\/library\/playlists\/p\.fav$/,
-    () => ({ data: [{ id: "p.fav", type: "library-playlists", attributes: { name: "Fav" } }] }),
-  ],
-  [/^\/v1\/me\/library\/playlists\/p\.fav\/tracks$/, () => ({ data: songs(1600, 5) })],
-  [/^\/v1\/me\/recent\/radio-stations$/, () => ({ data: [] })],
-  [/^\/v1\/catalog\/us\/stations\/ra\.1\/next-tracks$/, () => ({ data: songs(3000 + stationBatch++ * 10, 10) })],
-  [
-    /^\/v1\/catalog\/us\/songs$/,
-    (u) => ({ data: (u.searchParams.get("ids") ?? "").split(",").filter(Boolean).map(song) }),
-  ],
-  [/^\/v1\/catalog\/us\/songs\/(\d+)$/, (u) => ({ data: [song(u.pathname.split("/").pop()!)] })],
-  [/^\/v1\/me\/ratings\/songs$/, () => ({ data: [] })],
-];
-
-globalThis.fetch = async (input: string | URL | Request) => {
-  const url = new URL(String(input instanceof Request ? input.url : input));
-  if (url.hostname === "universal-activity-service.itunes.apple.com") return Response.json({});
-  for (const [re, answer] of apple) {
-    if (re.test(url.pathname)) return Response.json(answer(url));
-  }
-  return Response.json({});
 };
 
 mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-08T04:00:00Z") });
@@ -181,7 +150,6 @@ test("album and playlist pages attach origin and pass only id, kind and quality 
 });
 
 test("background library fetches never emit legacy wake RPCs", async () => {
-  // Let background.ts's post-foreground quiet window expire under mocked timers.
   await advance(2_000);
   rpcCalls.length = 0;
   await liked({ offset: 0 }, true);

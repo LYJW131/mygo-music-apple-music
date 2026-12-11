@@ -1,6 +1,6 @@
 module github.com/LYJW131/mygo-music-apple-music/helper
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.64.0

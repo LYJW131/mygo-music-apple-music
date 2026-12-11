@@ -229,22 +229,14 @@ func (s *remoteServer) sharedAMPClient() *ampapi.Client {
 	if s.ampClient != nil {
 		return s.ampClient
 	}
+	appleStandIn := strings.TrimSpace(os.Getenv("AMHELPER_APPLE"))
 	cfg := ampapi.Config{
-		HTTPClient: s.httpCli,
-		DeveloperTokenProvider: func(_ context.Context, forceRefresh bool) (string, time.Time, error) {
-			if forceRefresh {
-				return "", time.Time{}, nil
-			}
-			s.cfgMu.Lock()
-			tok := s.devToken
-			s.cfgMu.Unlock()
-			if tok != "" {
-				if exp, ok := ampapi.ParseJWTExpiry(tok); ok && exp.After(time.Now().Add(devTokenLeeway)) {
-					return tok, exp, nil
-				}
-			}
-			return "", time.Time{}, nil
-		},
+		HTTPClient:             s.httpCli,
+		DeveloperTokenProvider: standInDevTokenProvider(appleStandIn, s),
+	}
+	if appleStandIn != "" {
+		cfg.APIBase = appleStandIn
+		cfg.AllowInsecureHTTP = true
 	}
 	if s.ampCustomize != nil {
 		s.ampCustomize(&cfg)
@@ -515,7 +507,7 @@ func (s *remoteServer) Serve(in io.Reader) {
 func isSyncMethod(method string) bool {
 	switch method {
 	case "hello", "configure", "prefetch", "pause", "resume", "seek", "volume",
-		"state", "devices", "useDevice", "signOut", "nativeLoginStart":
+		"state", "devices", "useDevice", "signOut", "nativeLoginStart", "ampParseURL":
 		return true
 	default:
 		return false
@@ -806,6 +798,9 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 		return map[string]any{"url": u}, nil
 
 	default:
+		if res, ok, err := s.dispatchAMP(method, raw); ok {
+			return res, err
+		}
 		return nil, &rpcError{Code: "unsupported", Message: "unknown method: " + method}
 	}
 }
@@ -821,6 +816,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		UserToken        string `json:"userToken"`
 		DevToken         string `json:"devToken"`
 		Storefront       string `json:"storefront"`
+		Language         string `json:"language"`
 		ListeningHistory *bool  `json:"listeningHistory"`
 		SongCacheMB      int    `json:"songCacheMB"`
 	}
@@ -850,6 +846,9 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	if p.Storefront != "" {
 		s.storefront = strings.ToLower(strings.TrimSpace(p.Storefront))
+	}
+	if p.Language != "" {
+		s.language = strings.TrimSpace(p.Language)
 	}
 	if p.ListeningHistory != nil {
 		s.listenHistory = *p.ListeningHistory

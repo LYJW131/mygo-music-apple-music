@@ -99,6 +99,5 @@ func seekEngine(e *audioEngine, positionMs int64) (trackID string, fromMs, toMs,
 
 func setVolumePercent(e *audioEngine, percent float64) float64 {
 	percent = min(max(percent, 0), 100)
-	e.SetVolume(percent / 100)
-	return percent
+	return e.SetVolume(percent/100) * 100
 }

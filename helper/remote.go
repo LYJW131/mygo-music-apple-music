@@ -25,6 +25,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	player "github.com/SyngUp/amcore-hiro-go/player"
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
 )
 
 const (
@@ -40,8 +41,13 @@ var playPrepareTimeout = 25 * time.Second
 
 // rpcError carries one of the standard plugin error codes.
 type rpcError struct {
-	Code    string `json:"code"` // "signIn" | "setup" | "unavailable" | "unsupported" | "internal"
-	Message string `json:"message"`
+	Code         string `json:"code"` // "signIn" | "setup" | "unavailable" | "unsupported" | "internal"
+	Message      string `json:"message"`
+	Category     string `json:"category,omitempty"`
+	Status       int    `json:"status,omitempty"`
+	Retryable    bool   `json:"retryable,omitempty"`
+	RetryAfterMS int64  `json:"retryAfterMs,omitempty"`
+	Region       bool   `json:"region,omitempty"`
 }
 
 func (e *rpcError) Error() string { return e.Message }
@@ -344,11 +350,15 @@ func (s *remoteServer) replyOK(id *int64, result any) {
 func (s *remoteServer) replyErr(id *int64, err error) {
 	re := nativeRPCError(err)
 	if re == nil {
-		var pe *playback.Error
-		if errors.As(err, &pe) {
-			re = &rpcError{Code: pe.Code, Message: pe.Error()}
-		} else {
-			re = &rpcError{Code: "internal", Message: err.Error()}
+		d := playback.Diagnose(err)
+		re = &rpcError{Code: "internal", Message: err.Error(), Category: d.Code, Status: d.Status, Retryable: d.Retryable, RetryAfterMS: d.RetryAfter.Milliseconds(), Region: d.Region}
+		switch d.Code {
+		case "signIn", "setup", "unsupported", "unavailable":
+			re.Code = d.Code
+		case "quality":
+			re.Code, re.Message = "unavailable", "The requested audio quality is unavailable."
+		case "network", "timeout", "rateLimited":
+			re.Code, re.Message = "unavailable", "The audio service is temporarily unavailable."
 		}
 	}
 	s.writeJSONL(rpcResponse{ID: id, OK: false, Error: re})
@@ -403,7 +413,7 @@ func (s *remoteServer) Serve(in io.Reader) {
 func isSyncMethod(method string) bool {
 	switch method {
 	case "hello", "configure", "prefetch", "pause", "resume", "seek", "volume",
-		"state", "devices", "useDevice", "signOut", "nativeLoginStart", "ampParseURL":
+		"state", "devices", "useDevice", "signalPath", "signOut", "nativeLoginStart", "ampParseURL":
 		return true
 	default:
 		return false
@@ -490,17 +500,11 @@ func (s *remoteServer) dispatch(method string, raw json.RawMessage) (any, error)
 	case "state":
 		return playbackState(s.engine), nil
 	case "devices":
-		return map[string]any{
-			"devices": []map[string]any{
-				{"id": "default", "name": "System Audio Output", "active": true},
-			},
-		}, nil
+		return s.outputDevices()
 	case "useDevice":
-		var p struct {
-			DeviceID string `json:"deviceId"`
-		}
-		_ = decodeParams(raw, &p)
-		return map[string]any{"ok": true}, nil
+		return s.useDevice(raw)
+	case "signalPath":
+		return s.engine.SignalPath(), nil
 	case "resolve":
 		return s.handleResolve(raw)
 
@@ -739,6 +743,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		SongCacheMB      int                    `json:"songCacheMB"`
 		AccountID        string                 `json:"accountId"`
 		SignedOut        bool                   `json:"signedOut"`
+		Equalizer        audio.Equalizer        `json:"equalizer"`
 		QualityPolicy    playback.QualityPolicy `json:"qualityPolicy"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
@@ -754,6 +759,9 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	s.playMu.Lock()
 	defer s.playMu.Unlock()
+	if err := s.engine.SetDSP(player.DSPConfig{Equalizer: p.Equalizer}); err != nil {
+		return nil, &rpcError{Code: "unsupported", Message: err.Error()}
+	}
 	s.cfgMu.Lock()
 	old, oldPolicy := s.identityLocked(), s.policy
 	dataDirChanged := strings.TrimSpace(p.DataDir) != "" && s.dataDir != strings.TrimSpace(p.DataDir)
@@ -1058,13 +1066,6 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 		st, err = p.media.session.Resolve(resolveCtx, req)
 	}
 	if err != nil {
-		if re := nativeRPCError(err); re != nil {
-			return nil, re
-		}
-		var pe *playback.Error
-		if errors.As(err, &pe) {
-			return nil, &rpcError{Code: pe.Code, Message: pe.Error()}
-		}
 		return nil, err
 	}
 	if resolveCtx.Err() != nil {

@@ -50,6 +50,26 @@
       "help": "Highest quality available for each song."
     },
     {
+      "key": "qualityPolicy",
+      "label": "Quality Preference",
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "Prefer Quality"
+        },
+        {
+          "value": "stable",
+          "label": "Prefer Stability"
+        },
+        {
+          "value": "strict",
+          "label": "Exact Quality Only"
+        }
+      ],
+      "help": "Exact quality skips songs without the requested format."
+    },
+    {
       "key": "soundCheck",
       "label": "Sound Check",
       "type": "select",
@@ -64,6 +84,26 @@
         }
       ],
       "help": "Play songs at a consistent volume."
+    },
+    {
+      "key": "equalizer",
+      "label": "Equalizer",
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "Off"
+        },
+        {
+          "value": "bass",
+          "label": "Bass Boost"
+        },
+        {
+          "value": "vocal",
+          "label": "Vocal Boost"
+        }
+      ],
+      "help": "Adjust tone during playback."
     },
     {
       "key": "matchSampleRate",

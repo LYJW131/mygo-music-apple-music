@@ -178,6 +178,15 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
   );
   assert.deepEqual(
     manifestSettings.map((s) => s.key),
-    ["audioQuality", "soundCheck", "matchSampleRate", "songCache", "listeningHistory", "mediaUserToken"],
+    [
+      "audioQuality",
+      "qualityPolicy",
+      "soundCheck",
+      "equalizer",
+      "matchSampleRate",
+      "songCache",
+      "listeningHistory",
+      "mediaUserToken",
+    ],
   );
 });

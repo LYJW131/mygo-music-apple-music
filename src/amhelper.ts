@@ -118,6 +118,17 @@ export function currentAuthMode(): AuthMode {
   return given && !/[\s;,]/.test(given) ? "mut" : "native";
 }
 
+function soundProfile(): Record<string, unknown> {
+  switch (host.setting("equalizer")) {
+    case "bass":
+      return { preampDb: -3, bands: [{ frequency: 85, q: 0.8, gainDb: 3 }] };
+    case "vocal":
+      return { preampDb: -2, bands: [{ frequency: 2400, q: 0.9, gainDb: 2 }] };
+    default:
+      return {};
+  }
+}
+
 function buildConfig(): Record<string, unknown> {
   const native = host.storage.get<{ accountId?: string; signedOut?: boolean }>("nativeAccount");
   return {
@@ -126,6 +137,8 @@ function buildConfig(): Record<string, unknown> {
     dataDir: host.dataDir,
     authMode: currentAuthMode(),
     audioQuality: currentAudioQuality(),
+    qualityPolicy: { mode: host.setting("qualityPolicy").trim() },
+    equalizer: soundProfile(),
     soundCheck: soundCheckEnabled(),
     matchSampleRate: matchSampleRateEnabled(),
     userToken: host.storage.get<string>("mediaUserToken") ?? "",

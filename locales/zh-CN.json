@@ -48,5 +48,17 @@
   "1 GB": "1 GB",
   "4 GB": "4 GB",
   "Keep played songs for faster replays.": "保留播放过的歌曲，再次播放更快。",
-  "Add plays to Recently Played and Replay.": "把播放计入“最近播放”和 Replay。"
+  "Add plays to Recently Played and Replay.": "把播放计入“最近播放”和 Replay。",
+  "Quality Preference": "音质偏好",
+  "Prefer Quality": "音质优先",
+  "Prefer Stability": "稳定优先",
+  "Exact Quality Only": "严格匹配",
+  "Exact quality skips songs without the requested format.": "严格匹配时，仅播放符合所选音质的歌曲。",
+  "Equalizer": "均衡器",
+  "Bass Boost": "低音增强",
+  "Vocal Boost": "人声增强",
+  "Adjust tone during playback.": "播放时调整音色。",
+  "The requested audio quality is unavailable.": "这首歌没有所选音质。",
+  "The audio service is temporarily unavailable.": "音频服务暂时不可用。",
+  "Sign in to Apple Music.": "请登录 Apple Music。"
 }

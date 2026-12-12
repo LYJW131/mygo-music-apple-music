@@ -146,12 +146,15 @@ Others come from what a plugin is:
 **Audio Quality** in plugin settings supports **Hi-Res Lossless** (default, up to 24-bit/192 kHz ALAC), **Lossless** (up
 to 24-bit/48 kHz ALAC), **Dolby Atmos (Headphones / Speakers)**, **High Efficiency** (HE-AAC), and **High Quality**
 (256 kbps AAC). **Quality Preference** defaults to trying your selected tier first, with a fallback if it is missing.
-Choose Prefer Stability to try low-bandwidth formats first. With Exact Quality Only, manual tokens and uploaded tracks
-require High Quality. The equalizer offers Bass Boost and Vocal Boost and defaults to off.
+The default policy can reuse a higher-quality cached copy. Prefer Stability tries AAC and then HE-AAC ahead of lossless
+or Atmos, regardless of network speed. With Exact Quality Only, manual tokens and uploaded tracks require High Quality. The equalizer offers Bass Boost and Vocal Boost and defaults to off.
 
 For Apple Music queues, set **Song Transitions** to Gapless or choose a 3, 6 or 9 second crossfade. The overlap shortens
 when the next track arrives late. Switch outputs in the MyGo Music device menu and select the system output to follow
-the default again.
+the default again. AAC padding can remain when reliable timing or edit information is unavailable.
+
+If automatic recovery fails, the interrupted song stays selected. Press Play to retry from the last position.
+Live radio reconnects at the live edge.
 
 <a id="media-user-token"></a>
 

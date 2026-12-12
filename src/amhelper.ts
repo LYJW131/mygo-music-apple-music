@@ -119,7 +119,10 @@ export function currentAuthMode(): AuthMode {
 }
 
 function buildConfig(): Record<string, unknown> {
+  const native = host.storage.get<{ accountId?: string; signedOut?: boolean }>("nativeAccount");
   return {
+    accountId: native?.accountId ?? "",
+    signedOut: native?.signedOut ?? false,
     dataDir: host.dataDir,
     authMode: currentAuthMode(),
     audioQuality: currentAudioQuality(),

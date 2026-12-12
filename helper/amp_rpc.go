@@ -164,13 +164,16 @@ func (s *remoteServer) refreshNativeTokenForAMP(ctx context.Context, rejected st
 	if s.isMUTMode() || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
 		return "", nil
 	}
+	guard, selector := s.guardLogin(&rejected)
 	if s.testAuth != nil {
-		tok, err := s.testAuth.MediaUserToken(ctx, "", true)
+		tok, err := s.testAuth.MediaUserToken(ctx, selector, true)
 		if err != nil {
 			return "", err
 		}
 		if strings.TrimSpace(tok.MusicToken) != "" && tok.MusicToken != rejected {
-			s.applySignedInToken(tok.MusicToken, tok.Region)
+			if !s.changeLogin(tok.MusicToken, tok.Region, tok.AccountID, guard) {
+				return "", nil
+			}
 			s.emitTokenRefreshed(tok)
 			return tok.MusicToken, nil
 		}
@@ -180,12 +183,14 @@ func (s *remoteServer) refreshNativeTokenForAMP(ctx context.Context, rejected st
 	if err != nil || !mgr.Ready() {
 		return "", nil
 	}
-	tok, err := mgr.MediaUserToken(ctx, "", true)
+	tok, err := mgr.MediaUserToken(ctx, selector, true)
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(tok.MusicToken) != "" && tok.MusicToken != rejected {
-		s.applySignedInToken(tok.MusicToken, tok.Region)
+		if !s.changeLogin(tok.MusicToken, tok.Region, tok.AccountID, guard) {
+			return "", nil
+		}
 		s.emitTokenRefreshed(tok)
 		return tok.MusicToken, nil
 	}

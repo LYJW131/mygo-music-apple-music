@@ -41,6 +41,7 @@ type loginOutcome struct {
 }
 
 type loginSession struct {
+	guard    *loginGuard
 	id       string
 	csrf     string
 	loginURL string
@@ -146,7 +147,8 @@ func (s *remoteServer) startLoginSession(auth nativeAuthBackend) (*loginSession,
 	}
 	addr := ln.Addr().String()
 	base := "http://" + addr + "/" + sid
-	ls := &loginSession{
+	guard, _ := s.guardLogin(nil)
+	ls := &loginSession{guard: guard,
 		id:       sid,
 		csrf:     csrf,
 		loginURL: base + "/login",
@@ -281,7 +283,11 @@ func (ls *loginSession) handleSubmit(w http.ResponseWriter, r *http.Request, s *
 		Next:      tok.NextRefreshAt.Unix(),
 		RefreshAt: tokenRefreshAtMs(tok.NextRefreshAt, now),
 	}
-	s.applySignedInToken(outcome.Token, region)
+	if !s.changeLogin(outcome.Token, region, outcome.AccountID, ls.guard) {
+		ls.finish(loginOutcome{SignedIn: false})
+		http.Error(w, "sign-in expired", http.StatusConflict)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})

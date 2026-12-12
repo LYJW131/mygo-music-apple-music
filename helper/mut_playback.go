@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -104,7 +105,8 @@ type mutAACPlayer struct {
 	allowInsecure  bool
 	keyOverride    func(ctx context.Context, id string, media mutAACMedia) (string, error)
 
-	rt http.RoundTripper
+	prefix string
+	rt     http.RoundTripper
 
 	mu        sync.Mutex
 	cacheDir  string
@@ -136,6 +138,7 @@ func newMUTAACPlayer(
 ) *mutAACPlayer {
 	p := &mutAACPlayer{
 		ctx:            ctx,
+		prefix:         mutStreamPrefix + rand.Text() + "/",
 		httpCli:        httpCli,
 		mediaHTTPCli:   newMUTStreamClient(httpCli),
 		amp:            amp,
@@ -148,7 +151,7 @@ func newMUTAACPlayer(
 		opened:         map[string]*mutOpenedMedia{},
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+mutStreamPrefix+"{file}", p.handleStream)
+	mux.HandleFunc("GET "+p.prefix+"{file}", p.handleStream)
 	p.rt = amhelper.NewInProcessRoundTripper(mux)
 	return p
 }
@@ -283,8 +286,10 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 			return nil, err
 		}
 		openCtx, cancel := context.WithCancel(p.ctx)
+		stop := context.AfterFunc(ctx, cancel)
 		res, err = p.openMedia(openCtx, ent.Media)
 		if err != nil {
+			stop()
 			cancel()
 			if attempt == 0 && isExpiredMediaErr(err) {
 				p.forgetTrack(adamID)
@@ -293,6 +298,10 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
 		}
 		head, herr := ammp4.ReadHeader(res.Body)
+		stop()
+		if ctx.Err() != nil {
+			herr = ctx.Err()
+		}
 		if herr != nil {
 			_ = res.Body.Close()
 			cancel()
@@ -314,6 +323,11 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 
 		opened := &mutOpenedMedia{res: res, cancel: cancel}
 		p.mu.Lock()
+		if p.ctx.Err() != nil {
+			p.mu.Unlock()
+			opened.close()
+			return nil, p.ctx.Err()
+		}
 		p.active[adamID] = mutActiveTrack{media: ent.Media, key: keyBytes, seconds: ent.Seconds}
 		if old := p.opened[adamID]; old != nil {
 			old.close()
@@ -334,7 +348,7 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 			dur = time.Duration(ent.Seconds * float64(time.Second))
 		}
 		return &playback.Stream{
-			URL:      "http://" + amhelper.InProcessHost + mutStreamPrefix + url.PathEscape(adamID) + ".m4a",
+			URL:      "http://" + amhelper.InProcessHost + p.prefix + url.PathEscape(adamID) + ".m4a",
 			Type:     "m4a",
 			Duration: dur,
 			Codec:    "aac",

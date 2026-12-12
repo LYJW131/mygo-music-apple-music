@@ -131,12 +131,14 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		cfg.WebPlaybackURL = srv.URL + "/webPlayback"
 		cfg.AllowInsecureHTTP = true
 	}
-	h.srv.mut.webPlaybackURL = srv.URL + "/webPlayback"
-	h.srv.mut.allowInsecure = true
-	h.srv.mut.keyOverride = func(context.Context, string, mutAACMedia) (string, error) {
-		return keyHex, nil
-	}
+	h.srv.mutCustomize = func(m *mutAACPlayer) {
+		m.webPlaybackURL = srv.URL + "/webPlayback"
+		m.allowInsecure = true
+		m.keyOverride = func(context.Context, string, mutAACMedia) (string, error) {
+			return keyHex, nil
+		}
 
+	}
 	// Build a valid far-future dev JWT so ampapi does not scrape music.apple.com.
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":4000000000}`))
 	devJWT := "e30." + payload + ".sig"
@@ -197,8 +199,8 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 	if badReg.OK || badReg.Error == nil || badReg.Error.Code != "unavailable" {
 		t.Fatalf("failureType 3076 expected unavailable, got %+v", badReg)
 	}
-	if h.srv.mut.mediaHTTPCli == nil || h.srv.mut.mediaHTTPCli.Timeout != 0 {
-		t.Fatalf("MUT media HTTP client must not set overall Timeout, got %+v", h.srv.mut.mediaHTTPCli)
+	if h.srv.media.Load().mut.mediaHTTPCli == nil || h.srv.media.Load().mut.mediaHTTPCli.Timeout != 0 {
+		t.Fatalf("MUT media HTTP client must not set overall Timeout, got %+v", h.srv.media.Load().mut.mediaHTTPCli)
 	}
 }
 

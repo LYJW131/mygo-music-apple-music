@@ -1,4 +1,4 @@
-// What Apple's API answers, as far as the plugin reads it.
+// Structured DTOs returned by amhelper's amcore-hiro-go AMP API RPCs.
 
 export interface Artwork {
   url?: string;
@@ -6,101 +6,115 @@ export interface Artwork {
   height?: number;
 }
 
-export interface PlayParams {
-  id?: string;
-  kind?: string;
-  catalogId?: string | number;
-  reportingId?: string;
-  /** A library playlist's catalog ID, as catalogId is a library song's. */
-  globalId?: string;
-  /** A catalog playlist's version. */
-  versionHash?: string;
-  isLibrary?: boolean;
-  /** false for a song the listener uploaded, whose plays Apple isn't told of. */
-  reporting?: boolean;
+export interface AmpTrackDTO {
+  id: string;
+  libraryId?: string;
+  name: string;
+  artistName: string;
+  artistId?: string;
+  albumId?: string;
+  albumName: string;
+  albumArtistName?: string;
+  artworkUrl?: string;
+  duration: number;
+  url?: string;
+  unavailable?: boolean;
+  uploaded?: boolean;
 }
 
-export interface Attributes {
-  name?: string;
+export interface AmpAlbumDTO {
+  id: string;
+  libraryId?: string;
+  catalogId?: string;
+  name: string;
   artistName?: string;
-  albumName?: string;
-  albumArtistName?: string;
-  artwork?: Artwork;
-  durationInMillis?: number;
-  url?: string;
-  playParams?: PlayParams;
-  releaseDate?: string;
-  description?: { standard?: string; short?: string };
-  editorialNotes?: { short?: string };
-  curatorName?: string;
+  artistId?: string;
+  artworkUrl?: string;
+  released?: string;
+  saved?: boolean;
   trackCount?: number;
+}
+
+export interface AmpArtistDTO {
+  id: string;
+  name: string;
+  artworkUrl?: string;
+}
+
+export interface AmpPlaylistDTO {
+  id: string;
+  catalogId?: string;
+  versionHash?: string;
+  name: string;
+  artworkUrl?: string;
+  description?: string;
+  owner?: string;
+  trackCount?: number;
+  mine?: boolean;
+  saved?: boolean;
   canEdit?: boolean;
   canDelete?: boolean;
   hasCatalog?: boolean;
+  isFavorites?: boolean;
   lastModifiedDate?: string;
-  isLive?: boolean;
-  title?: { stringForDisplay?: string };
-  value?: number;
-  ttml?: string;
-  ttmlLocalizations?: string;
-  /** Such as lossless, hi-res-lossless, atmos. */
-  audioTraits?: string[];
-  /** An account's picture, at /v1/me/account. */
-  avatarArtwork?: Artwork;
-  /** With extend=extendedAssetUrls. */
-  extendedAssetUrls?: { enhancedHls?: string };
+  tracks?: AmpTrackDTO[];
 }
 
-export interface Relationship {
-  data?: Resource[];
-  next?: string;
-}
-
-export interface Resource {
+export interface AmpStationDTO {
   id: string;
-  type: string;
-  href?: string;
-  attributes?: Attributes;
-  relationships?: Record<string, Relationship | undefined>;
-  views?: Record<string, Relationship | undefined>;
+  name: string;
+  description?: string;
+  artworkUrl?: string;
+  isLive?: boolean;
 }
 
-/** Most answers: a page of resources. */
-export interface Body {
-  data?: Resource[];
-  next?: string;
-  /** How many the whole list has, which the library's lists say. */
-  meta?: { total?: number };
+export interface AmpSectionDTO {
+  id?: string;
+  title: string;
+  style?: string;
+  tracks?: AmpTrackDTO[];
+  albums?: AmpAlbumDTO[];
+  artists?: AmpArtistDTO[];
+  playlists?: AmpPlaylistDTO[];
+  stations?: AmpStationDTO[];
+  moreUrl?: string;
 }
 
-export interface SearchBody {
-  results?: Record<string, Relationship | undefined>;
+export interface AmpParsedURLDTO {
+  matched: boolean;
+  raw?: string;
+  storefront?: string;
+  type?: "song" | "album" | "playlist" | "artist" | "station" | "music-video";
+  id?: string;
+  trackId?: string;
 }
 
-export interface SuggestionsBody {
-  results?: { suggestions?: { displayTerm?: string; searchTerm?: string }[] };
-}
-
-export interface Chart {
+export interface AmpProfileDTO {
+  id?: string;
+  socialId?: string;
   name?: string;
-  data: Resource[];
+  handle?: string;
+  avatarUrl?: string;
+  subscriptionActive?: boolean;
 }
 
-export interface ChartsBody {
-  results?: { songs?: Chart[]; albums?: Chart[]; playlists?: Chart[] };
+export interface AmpStorefrontDTO {
+  id: string;
+  defaultLanguageTag?: string;
 }
 
-export interface WebPlaybackBody {
-  failureType?: string | number;
-  customerMessage?: string;
-  songList?: {
-    "hls-playlist-url"?: string;
-    assets?: { flavor?: string; URL?: string; metadata?: { fileExtension?: string } }[];
-  }[];
+export interface AmpSearchResultDTO {
+  term: string;
+  tracks?: AmpTrackDTO[];
+  albums?: AmpAlbumDTO[];
+  artists?: AmpArtistDTO[];
+  playlists?: AmpPlaylistDTO[];
+  more?: boolean;
 }
 
-export interface LicenseBody {
-  failureType?: string | number;
-  license?: string;
-  status?: number;
+export interface AmpBrowseHomeDTO {
+  storefront?: string;
+  charts?: AmpSectionDTO[];
+  recommendations?: AmpSectionDTO[];
+  recent?: AmpTrackDTO[];
 }

@@ -1,8 +1,6 @@
 // Getting ready before the listener picks a song, so it starts at once.
 
 import { rpc, warmHelper } from "./amhelper.ts";
-import { UA } from "./constants.ts";
-import { warmLossless } from "./lossless.ts";
 import { playParams } from "./playback.ts";
 import { signedIn } from "./session.ts";
 import type { Track } from "./types/music.ts";
@@ -79,9 +77,6 @@ export function listed(tracks: Track[], run?: Run, origin?: Origin): string[] {
 
 export const originOf = (id: string): Origin | undefined => lists.get(id)?.origin;
 
-/** No-op hook retained for callers that mark active playback. */
-export function heard(): void {}
-
 /** Notes that song `id` started playing and warms audio traits for the next tracks on its page. */
 export function playing(id: string): void {
   const list = lists.get(id)?.ids;
@@ -94,17 +89,7 @@ export function playing(id: string): void {
 export function warm(): void {
   if (!signedIn() || Date.now() - warmed < WARM_EVERY) return;
   warmed = Date.now();
-  warmLossless();
   warmHelper();
-  for (const url of [
-    "https://play.music.apple.com/",
-    "https://play.itunes.apple.com/",
-    "https://aod-ssl.itunes.apple.com/",
-  ]) {
-    fetch(url, { method: "HEAD", headers: { "User-Agent": UA } })
-      .then((r) => r.body?.cancel())
-      .catch(() => {});
-  }
 }
 
 const FIRST = 3;

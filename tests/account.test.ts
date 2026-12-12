@@ -2,14 +2,13 @@
 // and 401/403 token refresh speaking the amhelper --remote JSONL stdio RPC.
 
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { test } from "node:test";
 
 const storage = new Map<string, unknown>();
 const settings: Record<string, string> = {};
-const jwt = `e30.${Buffer.from(JSON.stringify({ exp: 4e9 })).toString("base64url")}.sig`;
-storage.set("devToken", jwt);
 
 let activeToken = "";
+let configuredUserToken = "";
 let nextRefresh = 0;
 let tokenErr: { code: string; message: string } | null = null;
 const accepted = new Set(["tok1", "tok2", "tok3", "tokManual"]);
@@ -44,6 +43,7 @@ function makeMockHelper(): HostProcess {
           });
         } else if (req.method === "configure") {
           configures.push(req.params ?? {});
+          configuredUserToken = String(req.params?.userToken ?? "");
           push({ id: req.id, ok: true, result: { ok: true } });
         } else if (req.method === "token") {
           asked.push(req.params?.refresh ? "token refresh" : "token");
@@ -83,6 +83,24 @@ function makeMockHelper(): HostProcess {
         } else if (req.method === "signOut") {
           asked.push("signOut");
           push({ id: req.id, ok: true, result: { ok: true } });
+        } else if (req.method === "ampStorefront" || req.method === "ampProfile" || req.method === "ampLibrarySongs") {
+          const user = configuredUserToken;
+          asked.push(`${req.method} ${user}`);
+          if (!accepted.has(user)) {
+            push({
+              id: req.id,
+              ok: false,
+              error: { code: "signIn", message: "Apple Music didn't accept the sign-in. Sign in again." },
+            });
+            continue;
+          }
+          if (req.method === "ampStorefront") {
+            push({ id: req.id, ok: true, result: { id: "jp", defaultLanguageTag: "ja" } });
+          } else if (req.method === "ampProfile") {
+            push({ id: req.id, ok: true, result: { name: user, subscriptionActive: true } });
+          } else {
+            push({ id: req.id, ok: true, result: { tracks: [], more: false } });
+          }
         } else {
           push({ id: req.id, ok: true, result: { ok: true } });
         }
@@ -114,29 +132,14 @@ function makeMockHelper(): HostProcess {
   spawn: () => makeMockHelper(),
 };
 
-mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
-  const url = new URL(String(input));
-  if (url.host === "music.apple.com") {
-    return new Response(url.pathname === "/" ? '<script src="/assets/index-1.js">' : "eyJhbGciOiJFUzI1NiJ9.e30.sig");
-  }
-  const user = (init?.headers as Record<string, string>)["media-user-token"];
-  asked.push(`${url.pathname} ${user}`);
-  if (!accepted.has(user)) return new Response("", { status: 401 });
-  if (url.pathname === "/v1/me/storefront") return Response.json({ data: [{ id: "jp" }] });
-  if (url.pathname === "/v1/me/social-profile") return Response.json({ data: [{ attributes: { name: user } }] });
-  if (url.pathname === "/v1/me/account") return Response.json({ data: [] });
-  if (url.pathname === "/v1/me/library/songs") return Response.json({ data: [] });
-  throw new Error(`unexpected fetch ${url}`);
-});
-
 const { account, signIn, signOut, resetAccountSync } = await import("../src/account.ts");
-const { me } = await import("../src/api.ts");
+const { ampCall } = await import("../src/api.ts");
 
 const reset = () => {
   for (const key of Object.keys(settings)) delete settings[key];
   storage.clear();
-  storage.set("devToken", jwt);
   activeToken = "";
+  configuredUserToken = "";
   nextRefresh = 0;
   tokenErr = null;
   accepted.clear();
@@ -193,13 +196,16 @@ test("a refused token triggers forced refresh from amhelper and retries once", a
   await signIn();
   accepted.delete("tok1");
   activeToken = "tok2";
-  await me("/library/songs");
+  await ampCall("ampLibrarySongs", {}, { requireAuth: true });
   assert.equal(storage.get("mediaUserToken"), "tok2");
-  assert.deepEqual(asked.slice(-2), ["token refresh", "/v1/me/library/songs tok2"]);
+  assert.deepEqual(asked.slice(-2), ["token refresh", "ampLibrarySongs tok2"]);
 
   // If Apple also rejects the refreshed token, surface a signIn error.
   accepted.delete("tok2");
-  await assert.rejects(me("/library/songs"), (e: Error & { code?: string }) => e.code === "signIn");
+  await assert.rejects(
+    ampCall("ampLibrarySongs", {}, { requireAuth: true }),
+    (e: Error & { code?: string }) => e.code === "signIn",
+  );
 });
 
 test("due tokens refresh in the background without blocking requests", async () => {
@@ -208,7 +214,7 @@ test("due tokens refresh in the background without blocking requests", async () 
   const saved = storage.get("nativeAccount") as Record<string, unknown>;
   storage.set("nativeAccount", { ...saved, next: Date.now() - 1 });
   activeToken = "tok3";
-  await me("/library/songs");
+  await ampCall("ampLibrarySongs", {}, { requireAuth: true });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(storage.get("mediaUserToken"), "tok3");
   const updated = storage.get("nativeAccount") as { next: number };

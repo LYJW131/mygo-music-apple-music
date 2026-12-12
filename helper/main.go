@@ -1,30 +1,23 @@
 // Command amhelper is the pure-Go (CGO_ENABLED=0) Apple Music playback and
 // native FairPlay engine for mygo-music-apple-music.
 //
-// In --remote mode it speaks line-framed JSONL over stdin/stdout, runs the
-// native amcore-hiro-go engine and amhelper purely in-process (zero loopback
-// TCP listener for audio), decodes and plays FairPlay ALAC/Hi-Res/Atmos/AAC/
-// HE-AAC and uploaded M4A tracks via amcore-hiro-go/player, hosts a native
-// Apple ID + 2FA sign-in window, and lazily serves cached private playlist
-// covers on loopback when needed by the host UI.
-//
-// Without --remote it preserves the legacy single-line stdin config -> HTTP
-// proxy contract by delegating directly to github.com/SyngUp/amcore-hiro-go/amhelper.
+// In --remote mode (the default) it speaks line-framed JSONL over stdin/stdout,
+// runs the native amcore-hiro-go engine and amhelper purely in-process (zero
+// loopback TCP listener for audio), decodes and plays FairPlay ALAC/Hi-Res/
+// Atmos/AAC/HE-AAC and uploaded M4A tracks via amcore-hiro-go/player, serves
+// unified AMP API and lyrics RPCs, hosts a native Apple ID + 2FA sign-in
+// window, and lazily serves cached private playlist covers on loopback when
+// needed by the host UI.
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"flag"
-	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 
-	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
 )
 
@@ -38,13 +31,10 @@ func main() {
 		os.Exit(runSignInWindow(loginURL, lang, appearance))
 	}
 
-	remote := flag.Bool("remote", false, "run JSONL stdio remote playback engine")
+	_ = flag.Bool("remote", true, "run JSONL stdio remote playback engine")
 	flag.Parse()
 
-	if *remote {
-		os.Exit(runRemoteCLI())
-	}
-	os.Exit(runLegacyHTTP())
+	os.Exit(runRemoteCLI())
 }
 
 func isSignInWindowMode(args []string) bool {
@@ -108,36 +98,5 @@ func runRemoteCLI() int {
 	}()
 
 	srv.Serve(os.Stdin)
-	return 0
-}
-
-func runLegacyHTTP() int {
-	in := bufio.NewReader(os.Stdin)
-	line, err := in.ReadBytes('\n')
-	if err != nil && len(line) == 0 {
-		log.Print("no config on stdin")
-		return 1
-	}
-	var cfg amhelper.Config
-	if err := json.Unmarshal(line, &cfg); err != nil {
-		log.Printf("config: %v", err)
-		return 1
-	}
-	if cfg.Apple == "" {
-		cfg.Apple = os.Getenv("AMHELPER_APPLE")
-	}
-	srv, err := amhelper.Start(cfg)
-	if err != nil {
-		log.Printf("start amhelper: %v", err)
-		return 1
-	}
-	defer srv.Close()
-
-	hello, _ := json.Marshal(map[string]any{
-		"port":   srv.Port(),
-		"secret": srv.Secret(),
-	})
-	fmt.Printf("%s\n", hello)
-	_, _ = io.Copy(io.Discard, in)
 	return 0
 }

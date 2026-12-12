@@ -1,48 +1,137 @@
 // What's fetched ahead of the library, asked for by the app while it waits
-// for the app: offline, against a stand-in for Apple that answers every list
-// with one thing and a next page, so that each fetch pauses between pages.
+// for the app: offline, against a mock amhelper answering each list with pages
+// so that paged fetches pause between pages.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const jwt = `x.${btoa(JSON.stringify({ exp: Date.now() / 1000 + 86400 }))}.y`;
 const storage = new Map<string, unknown>([
-  ["devToken", jwt],
   ["mediaUserToken", "token"],
   ["storefront", "us"],
 ]);
-(globalThis as any).host = {
+let asked = 0;
+
+function makeMockHelper(): HostProcess {
+  const queue: string[] = [];
+  const waiters: ((line: string | null) => void)[] = [];
+  const send = (obj: unknown) => {
+    const line = JSON.stringify(obj);
+    const w = waiters.shift();
+    if (w) w(line);
+    else queue.push(line);
+  };
+  return {
+    pid: 1,
+    write: (text) => {
+      for (const raw of text.split("\n")) {
+        if (!raw.trim()) continue;
+        const req = JSON.parse(raw) as { id: number; method: string; params?: Record<string, any> };
+        const offset = Number(req.params?.offset ?? 0);
+        if (req.method.startsWith("amp")) asked++;
+        switch (req.method) {
+          case "hello":
+            send({
+              id: req.id,
+              ok: true,
+              result: { version: "2", platform: "linux", arch: "amd64", nativeSupported: true },
+            });
+            break;
+          case "configure":
+            send({ id: req.id, ok: true, result: { ok: true } });
+            break;
+          case "ampLibraryPlaylists":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                playlists: [{ id: `p.${offset}`, name: `pl ${offset}`, canEdit: false, canDelete: false }],
+                total: 101,
+                more: offset === 0,
+              },
+            });
+            break;
+          case "ampLibrarySongs":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                tracks: [
+                  {
+                    id: String(1000 + offset),
+                    name: `song ${offset}`,
+                    artistName: "A",
+                    albumName: "B",
+                    duration: 1000,
+                  },
+                ],
+                total: 101,
+                more: offset === 0,
+              },
+            });
+            break;
+          case "ampLibraryAlbums":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                albums: [{ id: String(2000 + offset), name: `album ${offset}`, artistName: "A" }],
+                total: 101,
+                more: offset === 0,
+              },
+            });
+            break;
+          case "ampStations":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                personal: [{ id: "ra.1", name: "Your Station" }],
+                recent: [],
+                stations: [{ id: "ra.1", name: "Your Station" }],
+              },
+            });
+            break;
+          case "ampRecentlyAdded":
+            send({
+              id: req.id,
+              ok: true,
+              result: {
+                albums: [{ id: String(3000 + offset), name: `recent ${offset}`, artistName: "A" }],
+                playlists: [],
+                total: 101,
+                more: offset === 0,
+              },
+            });
+            break;
+          default:
+            send({ id: req.id, ok: true, result: { ok: true } });
+        }
+      }
+    },
+    closeStdin: () => {},
+    readLine: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise((r) => waiters.push(r))),
+    wait: () => new Promise<number>(() => {}),
+    kill: () => {},
+    errorOutput: () => "",
+  };
+}
+
+(globalThis as { host?: Host }).host = {
   platform: "linux",
   arch: "x64",
+  dir: "/plugin",
+  dataDir: "/data",
   storage: {
-    get: (k: string) => storage.get(k),
-    set: (k: string, v: unknown) => void storage.set(k, v),
-    remove: (k: string) => void storage.delete(k),
+    get: <T>(k: string) => (storage.has(k) ? (structuredClone(storage.get(k)) as T) : undefined),
+    set: (k, v) => void storage.set(k, structuredClone(v)),
+    remove: (k) => void storage.delete(k),
   },
   setting: () => "",
-  t: (text: string) => text,
+  t: (text) => text,
   language: () => "en",
-  spawn: () => {
-    throw new Error("no programs here");
-  },
+  removeDataDir: () => {},
+  openURL: () => {},
+  spawn: () => makeMockHelper(),
 };
-
-let asked = 0;
-const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
-globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-  asked++;
-  if (init?.method === "HEAD") return new Response(null);
-  const url = new URL(String(input));
-  const offset = Number(url.searchParams.get("offset") ?? 0);
-  // Two pages of whatever is asked for, named for the path's last part.
-  const type = url.pathname.split("/").pop() || "songs";
-  return json({
-    data: [
-      { id: `${type}.${offset}`, type, attributes: { name: `${type} ${offset}`, canEdit: false, canDelete: false } },
-    ],
-    next: offset === 0 ? `${url.pathname}?offset=100` : undefined,
-    meta: { total: 101 },
-  });
-}) as typeof fetch;
 
 const { foreground, forgetAll } = await import("../src/background.ts");
 const { AHEAD } = await import("../src/warmup.ts");
@@ -56,25 +145,17 @@ const settled = (p: Promise<unknown>) =>
     new Promise<string>((r) => setTimeout(() => r("stuck"), 4000)),
   ]);
 
-// 0.3.3's Stations page never opened: the stations were being fetched ahead
-// and had paused because the app was asking for its first pages, the app
-// then asked for the stations, and the pause waited for that ask to end.
-// Fetching the library a hundred at a time had brought the stations' turn
-// forward into the app's first seconds. Every step of the warm-up is asked
-// for the same way here, so one added later is covered too.
 test("each thing fetched ahead answers the app that asks for it while it waits for the app", async () => {
   assert.ok(AHEAD.length >= 5, "the warm-up's steps aren't the ones this walks");
   for (const [i, step] of AHEAD.entries()) {
     forgetAll();
-    // The app is asking for something else, so what's fetched ahead waits.
     let release!: () => void;
     const busy = foreground(() => new Promise<void>((r) => (release = r)))();
     const before = asked;
     const ahead = step(true);
     ahead.catch(() => {});
     await new Promise((r) => setTimeout(r, 50));
-    assert.ok(asked > before, `step ${i} asked Apple for nothing`);
-    // The app asks for the very thing, as it calls the plugin.
+    assert.ok(asked > before, `step ${i} asked amhelper for nothing`);
     const own = foreground(() => step(false))();
     own.catch(() => {});
     assert.equal(await settled(own), "answered", `step ${i}: the app's ask for it never ended`);

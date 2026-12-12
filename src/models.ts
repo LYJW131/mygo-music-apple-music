@@ -1,43 +1,9 @@
-// What Apple calls things, as the app calls them.
+// Maps structured amhelper (amcore-hiro-go) DTOs into MyGo Music shapes.
 
 import { art, keptArt } from "./artwork.ts";
-import type { Resource } from "./types/apple.ts";
+import type { AmpAlbumDTO, AmpArtistDTO, AmpPlaylistDTO, AmpStationDTO, AmpTrackDTO } from "./types/apple.ts";
 import type { Album, Artist, Playlist, Station, Track } from "./types/music.ts";
-import { isCatalogID, isLibrarySong } from "./util.ts";
-
-/** A song's catalog ID, which is what plays: library songs carry it in their playParams. */
-export function songID(item: Resource): string {
-  const play = item.attributes?.playParams;
-  if (play?.catalogId) return String(play.catalogId);
-  if (play?.reportingId && isCatalogID(play.reportingId)) return play.reportingId;
-  return String(item.id);
-}
-
-function albumIdOf(item: Resource): string {
-  const related = item.relationships?.albums?.data?.[0];
-  if (related) return related.id;
-  const m = (item.attributes?.url ?? "").match(/\/album\/[^/]+\/(\d+)/);
-  return m ? m[1] : "";
-}
-
-/**
- * Whether item is a song the listener uploaded to their library, which the
- * catalog doesn't have: it plays by its library ID alone. A song the catalog
- * no longer has comes without playParams, and one not sold in the listener's
- * country or region with its catalog ID, and neither plays.
- */
-export function uploaded(item: Resource): boolean {
-  const play = item.attributes?.playParams;
-  return (
-    item.type === "library-songs" &&
-    play?.kind === "song" &&
-    isLibrarySong(String(play.id ?? "")) &&
-    !play.catalogId &&
-    !isCatalogID(play.reportingId ?? "")
-  );
-}
-
-const artistIdOf = (item: Resource): string => item.relationships?.artists?.data?.[0]?.id ?? "";
+import { isCatalogID } from "./util.ts";
 
 // An artist without an ID, by name: the artist page looks them up.
 const byName = (name: string): Artist => ({ id: `name:${name}`, name });
@@ -58,73 +24,72 @@ export function artistOfParts(id: string): { type: string; of: string; name: str
   return m ? { type: m[1], of: m[2], name: m[3] } : null;
 }
 
-export function toTrack(item: Resource): Track {
-  const a = item.attributes ?? {};
-  const id = songID(item);
-  const own = uploaded(item);
-  const artistName = a.artistName ?? "";
-  const artists = [{ id: artistIdOf(item) || artistOf("songs", id, artistName).id, name: artistName }];
+export function trackFromDTO(item: AmpTrackDTO): Track {
+  const id = item.id;
+  const artistName = item.artistName ?? "";
+  const artists = [{ id: item.artistId || artistOf("songs", id, artistName).id, name: artistName }];
+  const albumId = item.albumId ?? "";
+  const artwork = item.artworkUrl ? { url: item.artworkUrl } : undefined;
   return {
     id,
-    name: a.name ?? "",
+    name: item.name ?? "",
     artists,
     album: {
-      id: albumIdOf(item),
-      name: a.albumName ?? "",
-      imageUrl: keptArt(a.artwork),
-      artists: a.albumArtistName ? [artistOf("albums", albumIdOf(item), a.albumArtistName)] : artists,
+      id: albumId,
+      name: item.albumName ?? "",
+      imageUrl: keptArt(artwork),
+      artists: item.albumArtistName ? [artistOf("albums", albumId, item.albumArtistName)] : artists,
     },
-    duration: a.durationInMillis ?? 0,
-    url: a.url,
-    unavailable: !own && (!isCatalogID(id) || (a.playParams === undefined && !item.id.startsWith("i."))),
+    duration: item.duration ?? 0,
+    url: item.url,
+    unavailable: !!item.unavailable,
   };
 }
 
-/** The songs among items, music videos left out. */
-export const songsOf = (items: Resource[] | undefined): Track[] =>
-  (items ?? []).filter((i) => i && (i.type === "songs" || i.type === "library-songs")).map(toTrack);
+export const tracksFromDTO = (items: AmpTrackDTO[] | undefined): Track[] => (items ?? []).map(trackFromDTO);
 
-export function toAlbum(item: Resource): Album {
-  const a = item.attributes ?? {};
-  const catalogId = a.playParams?.catalogId;
-  const id = catalogId ? String(catalogId) : String(item.id);
+export function albumFromDTO(item: AmpAlbumDTO): Album {
+  const id = item.id;
+  const artwork = item.artworkUrl ? { url: item.artworkUrl } : undefined;
   return {
     id,
-    name: a.name ?? "",
-    imageUrl: keptArt(a.artwork),
-    artists: a.artistName
-      ? [{ id: artistIdOf(item) || artistOf("albums", id, a.artistName).id, name: a.artistName }]
+    name: item.name ?? "",
+    imageUrl: keptArt(artwork),
+    artists: item.artistName
+      ? [{ id: item.artistId || artistOf("albums", id, item.artistName).id, name: item.artistName }]
       : [],
-    released: a.releaseDate,
+    released: item.released,
+    ...(item.saved !== undefined ? { saved: item.saved } : {}),
   };
 }
 
-export function toArtist(item: Resource): Artist {
-  const a = item.attributes ?? {};
-  return { id: String(item.id), name: a.name ?? "", imageUrl: art(a.artwork) };
+export function artistFromDTO(item: AmpArtistDTO): Artist {
+  const artwork = item.artworkUrl ? { url: item.artworkUrl } : undefined;
+  return { id: item.id, name: item.name ?? "", imageUrl: art(artwork) };
 }
 
-export function toPlaylist(item: Resource): Playlist {
-  const a = item.attributes ?? {};
-  const library = item.type === "library-playlists";
+export function playlistFromDTO(item: AmpPlaylistDTO): Playlist {
+  const library = item.id.startsWith("p.");
+  const artwork = item.artworkUrl ? { url: item.artworkUrl } : undefined;
   return {
-    id: String(item.id),
-    name: a.name ?? "",
-    imageUrl: library ? keptArt(a.artwork) : art(a.artwork),
-    description: a.description?.standard || a.description?.short || a.editorialNotes?.short || "",
-    owner: a.curatorName ?? "",
-    trackCount: a.trackCount || undefined,
-    mine: library && !!a.canEdit,
-    saved: library && !a.canEdit,
+    id: item.id,
+    name: item.name ?? "",
+    imageUrl: library ? keptArt(artwork) : art(artwork),
+    description: item.description ?? "",
+    owner: item.owner ?? "",
+    trackCount: item.trackCount || undefined,
+    mine: !!item.mine,
+    saved: !!item.saved,
+    ...(item.tracks ? { tracks: tracksFromDTO(item.tracks) } : {}),
   };
 }
 
-export function toStation(item: Resource): Station {
-  const a = item.attributes ?? {};
+export function stationFromDTO(item: AmpStationDTO): Station {
+  const artwork = item.artworkUrl ? { url: item.artworkUrl } : undefined;
   return {
-    id: String(item.id),
-    name: a.name ?? "",
-    imageUrl: art(a.artwork),
-    description: a.editorialNotes?.short ?? "",
+    id: item.id,
+    name: item.name ?? "",
+    imageUrl: art(artwork),
+    description: item.description ?? "",
   };
 }

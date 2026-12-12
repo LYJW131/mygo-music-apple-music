@@ -26,3 +26,22 @@ export const isCatalogID = (id: string): boolean => /^\d+$/.test(id);
 
 /** A song of the listener's library, by its library ID: one they uploaded plays by it. */
 export const isLibrarySong = (id: string): boolean => /^i\.[\w-]+$/.test(id);
+
+/**
+ * Extracts a media-user-token from a bare value, a quoted string, or a
+ * Cookie header containing `media-user-token=...`.
+ */
+export function parseMediaUserToken(raw: string): string {
+  let given = raw.trim();
+  const cookie = given.replace(/^cookie:\s*/i, "");
+  if (/(^|[\s;])media-user-token=/.test(cookie)) {
+    for (const part of cookie.split(";")) {
+      const at = part.indexOf("=");
+      if (at > 0 && part.slice(0, at).trim() === "media-user-token") {
+        given = decodeURIComponent(part.slice(at + 1).trim());
+        break;
+      }
+    }
+  }
+  return given.replace(/^"(.*)"$/, "$1").trim();
+}

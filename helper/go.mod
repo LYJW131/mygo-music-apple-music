@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.64.0
-	github.com/SyngUp/amcore-hiro-go v1.0.2
-	github.com/SyngUp/amcore-hiro-go/player v1.0.0
+	github.com/SyngUp/amcore-hiro-go v1.3.0
+	github.com/SyngUp/amcore-hiro-go/player v1.2.0
 	github.com/egoist/mygo v1.0.0-beta.9
 )
 

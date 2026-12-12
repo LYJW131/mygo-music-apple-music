@@ -31,9 +31,7 @@ function makeMockHelper(): HostProcess {
               version: "2",
               platform: "darwin",
               arch: "arm64",
-              localWrapperSupported: true,
-              httpPort: 12345,
-              httpSecret: "sec",
+              nativeSupported: true,
             },
           });
         } else if (req.method === "coverRegister") {

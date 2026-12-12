@@ -146,3 +146,36 @@ func TestPlaybackSessionSurvivesPreferenceChange(t *testing.T) {
 		t.Fatalf("canceled stream returned %v", err)
 	}
 }
+
+// A closed or replaced native session is unusable even if the owner stays the same.
+func TestPlaybackRebindsAnUnchangedIdentity(t *testing.T) {
+	h := newRPCTestHarness(t)
+	s := h.srv
+	if r := h.call("configure", map[string]any{"authMode": "mut", "dataDir": t.TempDir(), "userToken": "test-token", "storefront": "jp"}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	first, err := s.playbackSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.currentPlayback(streamParams{media: first}) {
+		t.Fatal("stale download could activate")
+	}
+	second, err := s.playbackSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || first.ctx.Err() == nil || !second.session.Ready() {
+		t.Fatal("reused stale session")
+	}
+	if err := second.session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	guard, _ := s.guardLogin(nil)
+	if !s.changeLogin("test-token", "jp", "", guard) || s.media.Load() != nil || second.ctx.Err() == nil {
+		t.Fatal("login retained stale playback")
+	}
+}

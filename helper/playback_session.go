@@ -91,7 +91,7 @@ func (s *remoteServer) playbackSession() (*accountPlayback, error) {
 	s.cfgMu.Lock()
 	owner, token, selector := s.identityLocked(), s.userToken, s.accountID
 	s.cfgMu.Unlock()
-	if m := s.media.Load(); m != nil && m.identity == owner {
+	if m := s.media.Load(); m != nil && m.identity == owner && m.session.Ready() {
 		return m, nil
 	}
 	s.retirePlaybackLocked()
@@ -221,7 +221,8 @@ func (s *remoteServer) changeLogin(token, region, account string, guard *loginGu
 	s.signedOut = s.userToken == ""
 	changed := old != s.identityLocked()
 	s.cfgMu.Unlock()
-	if changed {
+	// A fresh login can replace the native binding without changing ID or region.
+	if m := s.media.Load(); m != nil && (changed || !m.session.Ready()) {
 		s.retirePlaybackLocked()
 	}
 	return true
@@ -251,5 +252,5 @@ func (s *remoteServer) bindPlayback(p *streamParams) error {
 func (s *remoteServer) currentPlayback(p streamParams) bool {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	return p.media == s.media.Load() && p.media.ctx.Err() == nil && p.policy == s.policy && p.media.identity == s.identityLocked()
+	return p.media == s.media.Load() && p.media.ctx.Err() == nil && p.media.session.Ready() && p.policy == s.policy && p.media.identity == s.identityLocked()
 }

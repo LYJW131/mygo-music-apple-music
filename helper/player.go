@@ -56,6 +56,7 @@ type playbackSnapshot struct {
 	Volume     float64 `json:"volume"`
 	Device     string  `json:"device"`
 	Ended      bool    `json:"ended"`
+	Failed     bool    `json:"failed,omitempty"`
 }
 
 func playbackState(e *audioEngine) playbackSnapshot {
@@ -69,6 +70,7 @@ func playbackState(e *audioEngine) playbackSnapshot {
 		Volume:     s.Volume * 100,
 		Device:     s.Device,
 		Ended:      s.Ended,
+		Failed:     s.Failed,
 	}
 }
 

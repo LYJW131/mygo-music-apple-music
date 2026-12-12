@@ -31,6 +31,29 @@ func (s *remoteServer) ended(ev player.EndedEvent) {
 		"position": ev.Position.Milliseconds(), "duration": ev.Duration.Milliseconds()})
 }
 
+// An exhausted transfer is not a natural end. Keep the activation available
+// to the host so Play can resolve a fresh stream at the last heard position.
+func (s *remoteServer) interrupted(ev player.ErrorEvent) {
+	if ev.Token == 0 {
+		return // speculative prefetch
+	}
+	s.playMu.Lock()
+	defer s.playMu.Unlock()
+	if st := s.engine.State(); st.Token != ev.Token || !st.Failed {
+		return
+	}
+	s.joinContainer = activity.Container{}
+	s.prefetchSeq++
+	s.engine.ClearAhead()
+	if s.reporter != nil {
+		s.reporter.End(ev.TrackID, ev.Position, activity.EndOther, ev.Duration)
+	}
+	d := playback.Diagnose(ev.Err)
+	s.emitEvent(map[string]any{"event": "error", "activation": ev.Token, "trackId": ev.TrackID,
+		"position": ev.Position.Milliseconds(), "duration": ev.Duration.Milliseconds(),
+		"code": d.Code, "message": "Playback was interrupted. Press Play to retry."})
+}
+
 func (s *remoteServer) transitioned(ev player.TransitionEvent) {
 	s.playMu.Lock()
 	defer s.playMu.Unlock()

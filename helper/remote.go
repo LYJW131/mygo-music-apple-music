@@ -136,7 +136,7 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 	s.streamHTTPCli = &http.Client{
 		Transport: amsdk.RouteTransport(nil, s.routePlayback),
 	}
-	s.engine = newAudioEngine(player.Events{Ended: s.ended, Transitioned: s.transitioned})
+	s.engine = newAudioEngine(player.Events{Ended: s.ended, Transitioned: s.transitioned, Error: s.interrupted})
 	s.engine.SetHTTPClient(s.streamHTTPCli)
 	return s, nil
 }

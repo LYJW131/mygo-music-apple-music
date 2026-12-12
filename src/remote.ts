@@ -28,6 +28,8 @@ interface ResumeResult {
 }
 
 interface HelperStateResult {
+  activation?: number;
+  failed?: boolean;
   playing: boolean;
   trackId?: string;
   position: number;
@@ -54,6 +56,7 @@ let playGeneration = 0;
 let activation = 0;
 let activeTrackId = "";
 let trackEnded = false;
+let interruptedAt: number | undefined;
 let queueIds: string[] = [];
 let queueIndex = -1;
 
@@ -61,6 +64,7 @@ onHelperEvent((ev) => {
   if (ev.event === "transitioned") {
     if (!activation || ev.after !== activation || ev.trackId !== queueIds[queueIndex + 1]) return;
     activation = ev.activation;
+    interruptedAt = undefined;
     activeTrackId = ev.trackId;
     trackEnded = false;
     queueIndex++;
@@ -73,6 +77,8 @@ onHelperEvent((ev) => {
       activeTrackId = "";
     }
   } else if (ev.event === "error") {
+    if (ev.activation && (ev.activation !== activation || ev.trackId !== activeTrackId)) return;
+    if (ev.activation) interruptedAt = ev.position ?? 0;
     console.log(`Apple Music: playback error${ev.trackId ? ` (${ev.trackId})` : ""}: ${ev.message}`);
   }
 });
@@ -83,6 +89,7 @@ export function resetRemoteState(): void {
   activation = 0;
   activeTrackId = "";
   trackEnded = false;
+  interruptedAt = undefined;
   queueIds = [];
   queueIndex = -1;
 }
@@ -120,7 +127,13 @@ async function sendPlay(
 /** Changing the policy or join cancels the helper's old slot. Re-arm the
  * same next song under the new settings without restarting this one. */
 export function refreshNext(): void {
-  if (activation && !trackEnded && queueIndex >= 0 && activeTrackId === queueIds[queueIndex]) {
+  if (
+    activation &&
+    interruptedAt === undefined &&
+    !trackEnded &&
+    queueIndex >= 0 &&
+    activeTrackId === queueIds[queueIndex]
+  ) {
     prefetchNext(queueIds[queueIndex + 1], playGeneration);
   }
 }
@@ -176,6 +189,7 @@ export async function remotePlay({
   const res = await sendPlay(trackId, startPos, gen, prevReason);
   if (!res || gen !== playGeneration) return;
 
+  interruptedAt = undefined;
   activation = res.activation ?? 0;
   activeTrackId = trackId;
   queueIds = [...ids];
@@ -189,6 +203,9 @@ export async function remotePause(): Promise<void> {
 }
 
 export async function remoteResume(): Promise<void> {
+  if (interruptedAt !== undefined && activeTrackId === queueIds[queueIndex]) {
+    return remotePlay({ ids: queueIds, start: queueIndex, position: interruptedAt });
+  }
   const res = await rpc<ResumeResult>("resume");
   if (res?.trackId) {
     trackEnded = false;
@@ -215,6 +232,9 @@ export async function remoteState(): Promise<RemoteState | null> {
       activeTrackId = "";
     }
     return null;
+  }
+  if (s.failed && s.activation === activation && activeTrackId === s.trackId) {
+    interruptedAt = s.position ?? 0;
   }
   activeTrackId = s.trackId;
   return {

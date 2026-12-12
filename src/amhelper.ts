@@ -25,7 +25,7 @@ export type HelperEvent =
       duration: number;
       overlapMs: number;
     }
-  | { event: "error"; trackId?: string; code?: string; message: string }
+  | { event: "error"; activation?: number; position?: number; trackId?: string; code?: string; message: string }
   | {
       event: "tokenRefreshed";
       token: string;
@@ -272,6 +272,8 @@ function startReadLoop(s: HelperSession): void {
         } else if (msg.event === "error") {
           const ev: HelperEvent = {
             event: "error",
+            activation: msg.activation,
+            position: msg.position,
             trackId: msg.trackId,
             code: msg.code,
             message: msg.message ?? "playback error",

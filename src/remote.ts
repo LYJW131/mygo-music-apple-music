@@ -117,6 +117,14 @@ async function sendPlay(
   return res;
 }
 
+/** Changing the policy or join cancels the helper's old slot. Re-arm the
+ * same next song under the new settings without restarting this one. */
+export function refreshNext(): void {
+  if (activation && !trackEnded && queueIndex >= 0 && activeTrackId === queueIds[queueIndex]) {
+    prefetchNext(queueIds[queueIndex + 1], playGeneration);
+  }
+}
+
 function prefetchNext(nextId: string | undefined, gen: number): void {
   if (!nextId) return;
   void (async () => {

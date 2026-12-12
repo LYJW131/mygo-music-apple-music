@@ -34,9 +34,10 @@ export const signOut = asked(() => {
   acc.signOut();
 });
 
+const NEXT_TRACK_SETTINGS = new Set(["audioQuality", "losslessQuality", "qualityPolicy", "transitions"]);
 const HELPER_CONFIG_KEYS = new Set([
-  "audioQuality",
-  "losslessQuality",
+  ...NEXT_TRACK_SETTINGS,
+  "equalizer",
   "soundCheck",
   "matchSampleRate",
   "listeningHistory",
@@ -53,6 +54,7 @@ export const setSetting = asked(async (p: { key: string; value: string }) => {
   // wrapperAccount) are ignored cleanly.
   if (HELPER_CONFIG_KEYS.has(p.key)) {
     await reconfigure();
+    if (NEXT_TRACK_SETTINGS.has(p.key)) rem.refreshNext();
   }
 });
 

@@ -93,6 +93,8 @@ Only the differences are listed below: visual ones sit beside their screenshots,
 
 | Difference                                                           | MyGo Music + this plugin                    | Ringo                    | Why the plugin lacks it    |
 | -------------------------------------------------------------------- | ------------------------------------------- | ------------------------ | -------------------------- |
+| Quality preference, equalizer and audio output                       | ✅                                          | ✅                       | Playback settings          |
+| Signal path                                                          | Helper API                                  | Playback settings        | Audio formats              |
 | Gapless playback and crossfade                                       | Optional for Apple Music queues             | Built in                 | Song transitions           |
 | Autoplay (similar songs once the queue ends)                         | ❌                                          | ✅                       | Autoplay                   |
 | Motion artwork (Home cards, album & artist headers, Now Playing)     | ❌                                          | ✅                       | Layouts and motion artwork |

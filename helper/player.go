@@ -20,14 +20,8 @@ type audioFormat = engine.Format
 type trackHandle = engine.TrackHandle
 type audioEngine = engine.Engine
 
-func newAudioEngine(onEnded func(trackID string, positionMs, durationMs int64)) *audioEngine {
-	e := engine.NewEngine(engine.Events{
-		Ended: func(ev engine.EndedEvent) {
-			if onEnded != nil {
-				onEnded(ev.TrackID, ev.Position.Milliseconds(), ev.Duration.Milliseconds())
-			}
-		},
-	}, engine.WithFades())
+func newAudioEngine(events engine.Events) *audioEngine {
+	e := engine.NewEngine(events, engine.WithFades())
 	e.SetUserAgent(playerAgent)
 	return e
 }
@@ -54,25 +48,27 @@ func useSongCache(e *audioEngine, dataDir string, megabytes int) {
 
 // playbackSnapshot is the RPC playback state.
 type playbackSnapshot struct {
-	Playing  bool    `json:"playing"`
-	TrackID  string  `json:"trackId,omitempty"`
-	Position int64   `json:"position"`
-	Duration int64   `json:"duration"`
-	Volume   float64 `json:"volume"`
-	Device   string  `json:"device"`
-	Ended    bool    `json:"ended"`
+	Activation uint64  `json:"activation,omitempty"`
+	Playing    bool    `json:"playing"`
+	TrackID    string  `json:"trackId,omitempty"`
+	Position   int64   `json:"position"`
+	Duration   int64   `json:"duration"`
+	Volume     float64 `json:"volume"`
+	Device     string  `json:"device"`
+	Ended      bool    `json:"ended"`
 }
 
 func playbackState(e *audioEngine) playbackSnapshot {
 	s := e.State()
 	return playbackSnapshot{
-		Playing:  s.Playing,
-		TrackID:  s.TrackID,
-		Position: s.Position.Milliseconds(),
-		Duration: s.Duration.Milliseconds(),
-		Volume:   s.Volume * 100,
-		Device:   s.Device,
-		Ended:    s.Ended,
+		Activation: s.Token,
+		Playing:    s.Playing,
+		TrackID:    s.TrackID,
+		Position:   s.Position.Milliseconds(),
+		Duration:   s.Duration.Milliseconds(),
+		Volume:     s.Volume * 100,
+		Device:     s.Device,
+		Ended:      s.Ended,
 	}
 }
 

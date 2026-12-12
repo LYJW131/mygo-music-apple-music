@@ -1,0 +1,52 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+// A scheduled overlap replaces the first natural end and keeps the second one.
+func TestRemoteHandoffEvents(t *testing.T) {
+	h := newRPCTestHarness(t)
+	if r := h.call("configure", map[string]any{"dataDir": t.TempDir(), "songCacheMB": -1, "listeningHistory": false}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	h.call("volume", map[string]any{"percent": 0})
+	audio := makeTestALAC(t, 6)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(audio) }))
+	defer srv.Close()
+	play := h.call("play", map[string]any{"kind": "direct", "trackId": "a", "url": srv.URL, "generation": 5})
+	if !play.OK {
+		t.Fatal(play.Error)
+	}
+	activation := mustMap(t, play.Result)["activation"].(float64)
+	params := map[string]any{"kind": "direct", "trackId": "b", "url": srv.URL, "generation": 5,
+		"join": map[string]any{"after": activation, "overlapMs": 100}}
+	if r := h.call("prefetch", params); !r.OK {
+		t.Fatal(r.Error)
+	}
+	params["join"] = map[string]any{"after": activation + 77, "overlapMs": 100}
+	if r := h.call("prefetch", params); r.OK {
+		t.Fatal("stale prefetch displaced next song")
+	}
+	next := func() map[string]any {
+		t.Helper()
+		select {
+		case m := <-h.events:
+			return m
+		case <-time.After(4 * time.Second):
+			t.Fatal("no event")
+		}
+		return nil
+	}
+	event := next()
+	if event["event"] != "transitioned" || event["trackId"] != "b" || event["after"] != activation || event["activation"] != activation+1 || event["overlapMs"] != float64(100) {
+		t.Fatalf("handoff: %+v", event)
+	}
+	event = next()
+	if event["event"] != "ended" || event["trackId"] != "b" || event["activation"] != activation+1 {
+		t.Fatalf("end: %+v", event)
+	}
+}

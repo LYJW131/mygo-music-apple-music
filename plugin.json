@@ -70,6 +70,34 @@
       "help": "Exact quality skips songs without the requested format."
     },
     {
+      "key": "transitions",
+      "label": "Song Transitions",
+      "type": "select",
+      "options": [
+        {
+          "value": "",
+          "label": "Follow MyGo Music"
+        },
+        {
+          "value": "gapless",
+          "label": "Gapless"
+        },
+        {
+          "value": "3",
+          "label": "Crossfade 3 s"
+        },
+        {
+          "value": "6",
+          "label": "Crossfade 6 s"
+        },
+        {
+          "value": "9",
+          "label": "Crossfade 9 s"
+        }
+      ],
+      "help": "Use gapless or crossfade only for Apple Music queues without Repeat One."
+    },
+    {
       "key": "soundCheck",
       "label": "Sound Check",
       "type": "select",

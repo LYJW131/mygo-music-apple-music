@@ -15,7 +15,16 @@ export interface HelloResult {
 }
 
 export type HelperEvent =
-  | { event: "ended"; trackId: string; position: number; duration: number }
+  | { event: "ended"; activation?: number; trackId: string; position: number; duration: number }
+  | {
+      event: "transitioned";
+      after: number;
+      activation: number;
+      trackId: string;
+      position: number;
+      duration: number;
+      overlapMs: number;
+    }
   | { event: "error"; trackId?: string; code?: string; message: string }
   | {
       event: "tokenRefreshed";
@@ -44,6 +53,9 @@ interface RpcEnvelope {
   result?: unknown;
   error?: RpcError;
   event?: string;
+  activation?: number;
+  after?: number;
+  overlapMs?: number;
   trackId?: string;
   position?: number;
   duration?: number;
@@ -139,6 +151,7 @@ function buildConfig(): Record<string, unknown> {
     audioQuality: currentAudioQuality(),
     qualityPolicy: { mode: host.setting("qualityPolicy").trim() },
     equalizer: soundProfile(),
+    transitionMode: host.setting("transitions"),
     soundCheck: soundCheckEnabled(),
     matchSampleRate: matchSampleRateEnabled(),
     userToken: host.storage.get<string>("mediaUserToken") ?? "",
@@ -207,9 +220,27 @@ function startReadLoop(s: HelperSession): void {
           else call.reject(toRpcError(msg.error, "request failed"));
           continue;
         }
-        if (msg.event === "ended" && typeof msg.trackId === "string") {
+        if (msg.event === "transitioned" && typeof msg.trackId === "string" && msg.activation && msg.after) {
+          const ev: HelperEvent = {
+            event: "transitioned",
+            activation: msg.activation,
+            after: msg.after,
+            trackId: msg.trackId,
+            position: msg.position ?? 0,
+            duration: msg.duration ?? 0,
+            overlapMs: msg.overlapMs ?? 0,
+          };
+          for (const cb of listeners) {
+            try {
+              cb(ev);
+            } catch {
+              /* Keep the JSONL reader alive. */
+            }
+          }
+        } else if (msg.event === "ended" && typeof msg.trackId === "string") {
           const ev: HelperEvent = {
             event: "ended",
+            activation: msg.activation,
             trackId: msg.trackId,
             position: msg.position ?? 0,
             duration: msg.duration ?? 0,

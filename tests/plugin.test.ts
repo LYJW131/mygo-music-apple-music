@@ -181,6 +181,7 @@ test("plugin.json and the locales ship, and every text and setting has its Chine
     [
       "audioQuality",
       "qualityPolicy",
+      "transitions",
       "soundCheck",
       "equalizer",
       "matchSampleRate",

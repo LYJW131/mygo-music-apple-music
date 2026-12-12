@@ -107,6 +107,18 @@ func TestAppleMusicEndToEnd(t *testing.T) {
 		}
 	}
 
+	if err := p.RemoteVolume(0); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("devices", func(t *testing.T) {
+		devices, err := p.RemoteDevices()
+		if err != nil || len(devices) == 0 || devices[0].ID != "default" {
+			t.Fatalf("remote devices: %v (%d)", err, len(devices))
+		}
+		if err := p.RemoteUse("default"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("alac", func(t *testing.T) {
 		if err := p.SetSetting("audioQuality", "lossless"); err != nil {
 			t.Fatal(err)
@@ -120,6 +132,40 @@ func TestAppleMusicEndToEnd(t *testing.T) {
 		}
 		playAndCheck(t, p, hiresID)
 	})
+
+	for _, mode := range []string{"gapless", "3"} {
+		t.Run(mode, func(t *testing.T) {
+			if err := p.SetSetting("transitions", mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.RemoteVolume(0); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.RemotePlay([]string{alacID, hiresID}, 0, (songSeconds-2)*1000); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				st, err := p.RemoteState()
+				if err != nil || st == nil {
+					t.Fatalf("lost the queue between songs: %+v %v", st, err)
+				}
+				if st.TrackID == hiresID {
+					if !st.Playing || mode == "3" && st.Position < 500 {
+						t.Fatalf("missing handoff or overlap: %+v", st)
+					}
+					if err := p.RemotePause(); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("no handoff: %+v", st)
+				}
+				time.Sleep(60 * time.Millisecond)
+			}
+		})
+	}
 }
 
 func playAndCheck(t *testing.T, p *plugin.Plugin, id string) {

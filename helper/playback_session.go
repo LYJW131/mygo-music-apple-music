@@ -65,6 +65,8 @@ func (s *remoteServer) retirePlaybackLocked() {
 	if m == nil {
 		return
 	}
+	s.prefetchSeq++
+	s.joinContainer = activity.Container{}
 	m.cancel()
 	s.engine.ClearAhead()
 	s.engine.Stop()

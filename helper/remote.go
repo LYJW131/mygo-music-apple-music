@@ -75,13 +75,16 @@ type remoteServer struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	engine        *audioEngine
-	httpCli       *http.Client
-	streamHTTPCli *http.Client
-	reporter      *activity.Reporter
-	playMu        sync.Mutex
-	media         atomic.Pointer[accountPlayback]
-	mutCustomize  func(*mutAACPlayer)
+	engine         *audioEngine
+	httpCli        *http.Client
+	streamHTTPCli  *http.Client
+	reporter       *activity.Reporter
+	playMu         sync.Mutex
+	media          atomic.Pointer[accountPlayback]
+	mutCustomize   func(*mutAACPlayer)
+	prefetchSeq    uint64
+	joinContainer  activity.Container
+	transitionMode string
 
 	ampMu        sync.Mutex
 	ampClient    *ampapi.Client
@@ -133,19 +136,7 @@ func newRemoteServer(out io.Writer) (*remoteServer, error) {
 	s.streamHTTPCli = &http.Client{
 		Transport: amsdk.RouteTransport(nil, s.routePlayback),
 	}
-	s.engine = newAudioEngine(func(trackID string, posMs, durMs int64) {
-		s.playMu.Lock()
-		defer s.playMu.Unlock()
-		if s.reporter != nil {
-			s.reporter.End(trackID, time.Duration(posMs)*time.Millisecond, activity.EndNaturalEnd, time.Duration(durMs)*time.Millisecond)
-		}
-		s.emitEvent(map[string]any{
-			"event":    "ended",
-			"trackId":  trackID,
-			"position": posMs,
-			"duration": durMs,
-		})
-	})
+	s.engine = newAudioEngine(player.Events{Ended: s.ended, Transitioned: s.transitioned})
 	s.engine.SetHTTPClient(s.streamHTTPCli)
 	return s, nil
 }
@@ -744,6 +735,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		AccountID        string                 `json:"accountId"`
 		SignedOut        bool                   `json:"signedOut"`
 		Equalizer        audio.Equalizer        `json:"equalizer"`
+		TransitionMode   string                 `json:"transitionMode"`
 		QualityPolicy    playback.QualityPolicy `json:"qualityPolicy"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
@@ -763,7 +755,8 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 		return nil, &rpcError{Code: "unsupported", Message: err.Error()}
 	}
 	s.cfgMu.Lock()
-	old, oldPolicy := s.identityLocked(), s.policy
+	old, oldPolicy, oldQuality, oldMode := s.identityLocked(), s.policy, s.audioQuality, s.transitionMode
+	s.transitionMode = p.TransitionMode
 	dataDirChanged := strings.TrimSpace(p.DataDir) != "" && s.dataDir != strings.TrimSpace(p.DataDir)
 	if strings.TrimSpace(p.DataDir) != "" {
 		s.dataDir = strings.TrimSpace(p.DataDir)
@@ -794,13 +787,15 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	dataDir := s.dataDir
 	changed := old != s.identityLocked()
+	drop := oldPolicy != p.QualityPolicy || oldQuality != s.audioQuality || oldMode != s.transitionMode
 	if changed {
 		s.loginRev++
 	}
 	s.cfgMu.Unlock()
 	if changed {
 		s.retirePlaybackLocked()
-	} else if oldPolicy != p.QualityPolicy {
+	} else if drop {
+		s.prefetchSeq++
 		s.engine.ClearAhead()
 	}
 	if dataDir != "" {
@@ -825,6 +820,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 }
 
 type streamParams struct {
+	Join         *joinRequest `json:"join,omitempty"`
 	media        *accountPlayback
 	policy       playback.QualityPolicy
 	fixed        playback.SelectionResult
@@ -912,6 +908,16 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	quality := s.resolvePlayQuality(p)
 	key := p.cacheKey(quality)
 
+	s.playMu.Lock()
+	if !s.currentPlayback(p) || !s.engine.IsGenerationCurrent(p.Generation) {
+		s.playMu.Unlock()
+		return nil, context.Canceled
+	}
+	s.prefetchSeq++
+	if s.engine.AheadKey() != key {
+		s.engine.ClearAhead()
+	}
+	s.playMu.Unlock()
 	resolveCtx, cancelResolve := context.WithTimeout(p.media.ctx, playPrepareTimeout)
 	defer cancelResolve()
 
@@ -949,6 +955,7 @@ func (s *remoteServer) handlePlay(raw json.RawMessage) (any, error) {
 	s.ensurePlaybackLeaseAsync(p.TrackID)
 	return map[string]any{
 		"trackId":      p.TrackID,
+		"activation":   act.Token,
 		"position":     act.Position.Milliseconds(),
 		"duration":     act.Duration.Milliseconds(),
 		"prevTrackId":  act.PreviousTrackID,
@@ -976,14 +983,17 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	if !s.currentPlayback(p) {
 		return nil, amsdk.ErrStaleAccount
 	}
+	if p.Join != nil && (p.Join.OverlapMS < 0 || p.Join.OverlapMS > 12000 || p.Join.After == 0) {
+		return nil, &rpcError{Code: "unsupported", Message: "Invalid song transition."}
+	}
+	if !s.engine.IsGenerationCurrent(p.Generation) || p.Join != nil && p.Join.After != s.engine.State().Token {
+		return nil, context.Canceled
+	}
+	s.prefetchSeq++
 	done := s.engine.Prefetch(p.media.ctx, key, func(ctx context.Context) (*trackHandle, error) {
 		return s.prepareHandle(ctx, ctx, p, quality, true)
 	})
-	go func() {
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("prefetch %s: %s", p.TrackID, playback.Diagnose(err).Code)
-		}
-	}()
+	go s.finishPrefetch(done, p, key, s.prefetchSeq)
 	return map[string]any{"ok": true}, nil
 }
 

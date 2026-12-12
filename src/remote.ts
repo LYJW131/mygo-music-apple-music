@@ -1,7 +1,7 @@
 // MyGo Music `playback: "remote"` hooks driving amhelper --remote over JSONL stdio.
-// Never auto-advances internally: on natural track EOF amhelper pushes an `ended`
-// event, remoteState() returns null, and MyGo Music handles RepeatOne, RepeatAll,
-// station feeds, and mixed-source queues cleanly.
+// The host owns the queue by default. Its remote API passes only tracks of
+// this source, so the user explicitly chooses continuous playback for queues
+// containing just Apple Music songs.
 
 import { helperMissing, onHelperEvent, rpc } from "./amhelper.ts";
 import { type PlayStreamParams, playParams, streamKind } from "./playback.ts";
@@ -11,6 +11,7 @@ import type { Device, RemoteState } from "./types/music.ts";
 import { fail, t } from "./util.ts";
 
 interface PlayResult {
+  activation?: number;
   trackId: string;
   position: number;
   duration: number;
@@ -50,13 +51,23 @@ const sameOrigin = (a: Origin | undefined, b: Origin | undefined): boolean =>
   !!a && !!b && a.type === b.type && JSON.stringify(a.ids ?? {}) === JSON.stringify(b.ids ?? {});
 
 let playGeneration = 0;
+let activation = 0;
 let activeTrackId = "";
 let trackEnded = false;
 let queueIds: string[] = [];
 let queueIndex = -1;
 
 onHelperEvent((ev) => {
-  if (ev.event === "ended") {
+  if (ev.event === "transitioned") {
+    if (!activation || ev.after !== activation || ev.trackId !== queueIds[queueIndex + 1]) return;
+    activation = ev.activation;
+    activeTrackId = ev.trackId;
+    trackEnded = false;
+    queueIndex++;
+    playing(ev.trackId);
+    prefetchNext(queueIds[queueIndex + 1], playGeneration);
+  } else if (ev.event === "ended") {
+    if (ev.activation && activation !== ev.activation) return;
     if (!activeTrackId || ev.trackId === activeTrackId) {
       trackEnded = true;
       activeTrackId = "";
@@ -69,6 +80,7 @@ onHelperEvent((ev) => {
 /** Resets remote playback queue state (for tests / sign-out). */
 export function resetRemoteState(): void {
   playGeneration++;
+  activation = 0;
   activeTrackId = "";
   trackEnded = false;
   queueIds = [];
@@ -111,7 +123,19 @@ function prefetchNext(nextId: string | undefined, gen: number): void {
     try {
       const params = playParams(nextId);
       if (gen !== playGeneration) return;
-      await rpc("prefetch", toRpcPayload(params));
+      // Repeated IDs are ambiguous to the host, which follows a change
+      // by looking up the first matching ID in its queue.
+      const mode = host.setting("transitions");
+      const unique = queueIds.indexOf(nextId) === queueIds.lastIndexOf(nextId);
+      const join =
+        activation && unique && nextId !== activeTrackId && ["gapless", "3", "6", "9"].includes(mode)
+          ? { after: activation, overlapMs: mode === "gapless" ? 0 : Number(mode) * 1000 }
+          : undefined;
+      const activity = join && originOf(nextId);
+      await rpc(
+        "prefetch",
+        toRpcPayload(params, { generation: gen, ...(join ? { join } : {}), ...(activity ? { activity } : {}) }),
+      );
     } catch {
       // Best-effort prefetch; errors surface if/when the track is actually played.
     }
@@ -138,11 +162,13 @@ export async function remotePlay({
   const prevReason =
     previous && previous !== trackId ? END_REASON_CODES[classifySwitchReason(previous, trackId, ids, start)] : 0;
   const gen = ++playGeneration;
+  activation = 0;
   trackEnded = false;
   const startPos = Math.max(0, Math.round(position ?? 0));
   const res = await sendPlay(trackId, startPos, gen, prevReason);
   if (!res || gen !== playGeneration) return;
 
+  activation = res.activation ?? 0;
   activeTrackId = trackId;
   queueIds = [...ids];
   queueIndex = start;

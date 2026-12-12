@@ -89,11 +89,12 @@ Only the differences are listed below: visual ones sit beside their screenshots,
 
   ![Accounts & settings comparison: left MyGo Music + plugin, right Ringo](docs/compare/accounts.jpg)
 
+Both apps offer quality preferences, equalizer presets and device selection.
+
 **Other differences not shown above** (last column names an entry under [What the plugin can't do](#limits)):
 
 | Difference                                                           | MyGo Music + this plugin                    | Ringo                    | Why the plugin lacks it    |
 | -------------------------------------------------------------------- | ------------------------------------------- | ------------------------ | -------------------------- |
-| Quality preference, equalizer and audio output                       | ✅                                          | ✅                       | Playback settings          |
 | Signal path                                                          | Helper API                                  | Playback settings        | Audio formats              |
 | Gapless playback and crossfade                                       | Optional for Apple Music queues             | Built in                 | Song transitions           |
 | Autoplay (similar songs once the queue ends)                         | ❌                                          | ✅                       | Autoplay                   |
@@ -125,6 +126,7 @@ things the plugin left out, but things the interface doesn't give it yet:
   nowhere in the interface to show a quality.
 - **Lyrics**: of lyrics without any timing, MyGo Music drops LRC lines without a time, and lines all at 0 stay on the
   last one.
+- **Audio formats** are available through the helper’s `signalPath` RPC. MyGo Music’s remote player has no settings view for the source, decoder and output rates.
 - **Song transitions** use a snapshot of this source’s tracks. The plugin cannot see other sources, Repeat One or later queue edits. Keep Follow MyGo Music for mixed queues, Repeat One or frequent reordering. The host also handles the next song when its ID occurs more than once.
 - **Autoplay**: once the queue ends, the app asks the plugin for nothing more (only stations do), so there's no
   Autoplay.

@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, SourceTextModule } from "node:vm";
@@ -86,6 +86,8 @@ export async function load({
   withoutHelper = false,
 }: Options = {}) {
   const locale = JSON.parse(await readFile(join(dist, "locales/zh-CN.json"), "utf8")) as Record<string, string>;
+  const children: HostProcess[] = [];
+  let closed = false;
   const host: Host = {
     platform: process.platform === "win32" ? "windows" : process.platform,
     arch: process.arch,
@@ -103,7 +105,10 @@ export async function load({
     openURL: (url) => console.log("openURL", url),
     spawn: (command, args) => {
       if (withoutHelper && command.includes("amhelper")) throw new Error(`exec: ${command}: no such file or directory`);
-      return spawnProcess(command, args);
+      if (closed) throw new Error("plugin host closed");
+      const child = spawnProcess(command, args);
+      children.push(child);
+      return child;
     },
   };
   const source = await readFile(join(dist, "index.js"), "utf8");
@@ -127,5 +132,23 @@ export async function load({
     throw new Error("a plugin imports nothing");
   });
   await mod.evaluate();
-  return { api: mod.namespace as Plugin, storage, host };
+  const close = async () => {
+    closed = true;
+    try {
+      await Promise.all(
+        children.map(async (proc) => {
+          const timeout = setTimeout(() => proc.kill(), 5000);
+          try {
+            proc.closeStdin();
+            await proc.wait();
+          } finally {
+            clearTimeout(timeout);
+          }
+        }),
+      );
+    } finally {
+      await rm(host.dataDir, { recursive: true, force: true });
+    }
+  };
+  return { api: mod.namespace as Plugin, storage, host, close };
 }

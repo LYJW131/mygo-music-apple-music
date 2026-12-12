@@ -126,7 +126,7 @@ export function refreshNext(): void {
 }
 
 function prefetchNext(nextId: string | undefined, gen: number): void {
-  if (!nextId) return;
+  if (!nextId || activeTrackId.startsWith("ra.") || nextId.startsWith("ra.")) return;
   void (async () => {
     try {
       const params = playParams(nextId);
@@ -172,7 +172,7 @@ export async function remotePlay({
   const gen = ++playGeneration;
   activation = 0;
   trackEnded = false;
-  const startPos = Math.max(0, Math.round(position ?? 0));
+  const startPos = trackId.startsWith("ra.") ? 0 : Math.max(0, Math.round(position ?? 0));
   const res = await sendPlay(trackId, startPos, gen, prevReason);
   if (!res || gen !== playGeneration) return;
 

@@ -350,3 +350,18 @@ test("continuous queues advance exactly once and ignore retired activations", as
     settings.equalizer = "";
   }
 });
+
+test("live radio starts at the live edge and never joins a song queue", async () => {
+  rpcs.length = 0;
+  await remotePlay({ ids: ["ra.978194965", "101"], start: 0, position: 12000 });
+  await flushAsync();
+  const play = rpcs.find((r) => r.method === "play")!;
+  assert.equal(play.params.kind, "radio");
+  assert.equal(play.params.position, 0);
+  await remotePlay({ ids: ["101", "ra.978194965"], start: 0 });
+  await flushAsync();
+  assert.equal(
+    rpcs.some((r) => r.method === "prefetch"),
+    false,
+  );
+});

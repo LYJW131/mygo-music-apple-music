@@ -5,7 +5,7 @@
 import { type AudioQuality, currentAudioQuality } from "./amhelper.ts";
 import { isCatalogID, isLibrarySong, fail, t } from "./util.ts";
 
-export type StreamKind = "catalog" | "library" | "upload";
+export type StreamKind = "catalog" | "library" | "upload" | "radio";
 
 export interface PlayStreamParams {
   trackId: string;
@@ -14,6 +14,7 @@ export interface PlayStreamParams {
 }
 
 export function streamKind(id: string): StreamKind {
+  if (/^ra\.\d+$/.test(id)) return "radio";
   if (isLibrarySong(id)) return "upload";
   if (isCatalogID(id)) return "catalog";
   throw fail("unavailable", t("Apple Music won't play this song"));

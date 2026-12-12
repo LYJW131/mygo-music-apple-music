@@ -874,7 +874,14 @@ func endReasonOrDefault(code int) int {
 	}
 }
 
+func (p streamParams) isRadio() bool {
+	return strings.EqualFold(strings.TrimSpace(p.Kind), string(playback.KindRadio)) || strings.HasPrefix(p.TrackID, "ra.")
+}
+
 func (s *remoteServer) resolvePlayQuality(p streamParams) string {
+	if p.isRadio() {
+		return "live"
+	}
 	if s.useMUTForTrack(p) {
 		return "high"
 	}
@@ -970,7 +977,7 @@ func (s *remoteServer) handlePrefetch(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.TrackID == "" {
+	if p.TrackID == "" || p.isRadio() {
 		return map[string]any{"ok": true}, nil
 	}
 	if err := s.bindPlayback(&p); err != nil {
@@ -1043,7 +1050,7 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 	if useMUT {
 		cacheQuality = "high"
 	}
-	if strings.EqualFold(p.Kind, "radio") {
+	if p.isRadio() {
 		cacheQuality = ""
 	}
 	// A cache probe has no URL. A song already decrypted and kept plays without

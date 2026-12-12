@@ -691,3 +691,16 @@ func TestSoundCheckGain(t *testing.T) {
 		t.Fatalf("peak-limited gain = %v, want %v", g, 1.0/0.9)
 	}
 }
+
+func TestRadioAvoidsSongTierAndPrefetch(t *testing.T) {
+	s := &remoteServer{audioQuality: "hires"}
+	for _, p := range []streamParams{{TrackID: "ra.978194965", Quality: "hires"}, {Kind: "radio", TrackID: "978194965"}} {
+		if got := s.resolvePlayQuality(p); got != "live" {
+			t.Fatal(got)
+		}
+		raw, _ := json.Marshal(p)
+		if _, err := s.handlePrefetch(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

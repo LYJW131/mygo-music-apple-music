@@ -150,7 +150,7 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		"userToken":        "my-mut-token",
 		"devToken":         devJWT,
 		"listeningHistory": false,
-		"songCacheMB":      -1,
+		"songCacheMB":      16,
 	})
 	if !cfgRes.OK {
 		t.Fatalf("configure failed: %+v", cfgRes.Error)
@@ -190,6 +190,18 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		t.Fatal("timed out waiting for MUT AAC ended event")
 	}
 
+	// The file is stored once as AAC. Each play reports its own requested
+	// tier, including a later request that needs no fallback.
+	for _, ask := range []string{"hires", "high"} {
+		replay := h.call("play", map[string]any{"trackId": "1783644604", "generation": 2, "kind": "catalog", "quality": ask})
+		if !replay.OK {
+			t.Fatal(replay.Error)
+		}
+		path := mustMap(t, h.call("signalPath", nil).Result)
+		if path["cached"] != true || path["requestedQuality"] != ask || path["quality"] != "high" || (path["fallbackReason"] == "fixed") != (ask != "high") {
+			t.Fatalf("cached selection %+v", path)
+		}
+	}
 	// Verify failureType 2002 -> signIn and 3076 -> unavailable.
 	badTok := h.call("play", map[string]any{"trackId": "999002", "kind": "catalog", "generation": 2})
 	if badTok.OK || badTok.Error == nil || badTok.Error.Code != "signIn" {

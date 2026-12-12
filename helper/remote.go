@@ -1047,8 +1047,10 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 	}
 	useMUT := s.useMUTForTrack(p)
 	cacheQuality := quality
+	var cachedSelection *player.StreamInfo
 	if useMUT {
 		cacheQuality = "high"
+		cachedSelection = &player.StreamInfo{Quality: p.fixed.ActualQuality, RequestedQuality: p.fixed.RequestedQuality, FallbackReason: p.fixed.FallbackReason}
 	}
 	if p.isRadio() {
 		cacheQuality = ""
@@ -1060,6 +1062,7 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 		TrackID:          p.TrackID,
 		CacheID:          playback.ScopedID(p.scope(quality), p.TrackID),
 		Quality:          cacheQuality,
+		Info:             cachedSelection,
 		ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
 	})
 	if probeErr == nil {

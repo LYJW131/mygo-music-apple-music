@@ -410,3 +410,31 @@ test("an interruption is a paused song and Play retries at the failure position"
     helperState.failed = false;
   }
 });
+
+test("the host sees the playback cooldown without private helper fields", async () => {
+  playResponder = () => ({
+    ok: false,
+    error: {
+      code: "unavailable",
+      message: "Temporarily unavailable",
+      category: "rateLimited",
+      status: 429,
+      retryable: true,
+      retryAfterMs: 60000,
+      token: "private",
+    },
+  });
+  try {
+    await assert.rejects(remotePlay({ ids: ["123"], start: 0 }), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal("token" in error, false);
+      assert.deepEqual(
+        { ...error },
+        { code: "unavailable", category: "rateLimited", status: 429, retryable: true, retryAfterMs: 60000 },
+      );
+      return true;
+    });
+  } finally {
+    playResponder = null;
+  }
+});

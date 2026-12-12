@@ -5,7 +5,15 @@
  */
 export type FailCode = "signIn" | "setup" | "unavailable" | "unsupported";
 
-export interface CodedError extends Error {
+export interface PlaybackDiagnostic {
+  category?: string;
+  status?: number;
+  retryable?: boolean;
+  retryAfterMs?: number;
+  region?: boolean;
+}
+
+export interface CodedError extends Error, PlaybackDiagnostic {
   code?: FailCode;
 }
 

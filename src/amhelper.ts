@@ -3,7 +3,7 @@
 // in-process FairPlay ALAC/Atmos/AAC/HE-AAC playback, Sound Check loudness,
 // macOS hardware sample-rate switching, and lazy private playlist cover proxy.
 
-import { fail, type FailCode, parseMediaUserToken, t } from "./util.ts";
+import { fail, type CodedError, type PlaybackDiagnostic, parseMediaUserToken, t } from "./util.ts";
 
 export type AudioQuality = "hires" | "lossless" | "atmos-headphones" | "atmos-speakers" | "high" | "efficient";
 
@@ -36,15 +36,9 @@ export type HelperEvent =
       refreshAt?: number;
     };
 
-interface RpcError {
+interface RpcError extends PlaybackDiagnostic {
   code?: string;
   message?: string;
-  token?: string;
-  region?: string;
-  account?: string;
-  accountId?: string;
-  next?: number;
-  refreshAt?: number;
 }
 
 interface RpcEnvelope {
@@ -167,11 +161,19 @@ function toRpcError(err: RpcError | undefined, fallback: string): Error {
   const rawMsg = err?.message || fallback;
   const msg = typeof host !== "undefined" && host?.t ? host.t(rawMsg) : rawMsg;
   const code = err?.code;
+  let out: CodedError & { helperCode?: string };
   if (code === "signIn" || code === "setup" || code === "unavailable" || code === "unsupported") {
-    return fail(code as FailCode, msg);
+    out = fail(code, msg);
+  } else {
+    out = new Error(`amhelper: ${msg}`);
+    if (code) out.helperCode = code;
   }
-  const out = new Error(`amhelper: ${msg}`);
-  if (code) (out as Error & { helperCode?: string }).helperCode = code;
+  // Authentication events have private fields. Only copy playback diagnostics.
+  if (typeof err?.category === "string") out.category = err.category;
+  if (typeof err?.status === "number") out.status = err.status;
+  if (typeof err?.retryable === "boolean") out.retryable = err.retryable;
+  if (typeof err?.retryAfterMs === "number") out.retryAfterMs = err.retryAfterMs;
+  if (typeof err?.region === "boolean") out.region = err.region;
   return out;
 }
 

@@ -281,6 +281,9 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 		err error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, mutTransferError(err)
+		}
 		ent, err = p.resolveEntry(ctx, adamID, attempt > 0)
 		if err != nil {
 			return nil, err
@@ -295,7 +298,7 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 				p.forgetTrack(adamID)
 				continue
 			}
-			return nil, &rpcError{Code: "unavailable", Message: err.Error()}
+			return nil, mutTransferError(err)
 		}
 		head, herr := ammp4.ReadHeader(res.Body)
 		stop()
@@ -305,7 +308,7 @@ func (p *mutAACPlayer) Resolve(ctx context.Context, adamID string) (*playback.St
 		if herr != nil {
 			_ = res.Body.Close()
 			cancel()
-			return nil, &rpcError{Code: "unavailable", Message: fmt.Sprintf("read AAC header: %v", herr)}
+			return nil, mutTransferError(herr)
 		}
 		loudness, _ := ammp4.ReadLoudness(head)
 		res.Body = struct {
@@ -441,7 +444,7 @@ func mapMUTPlaybackError(err error) error {
 		case pe.UserTokenRejected():
 			return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the Media User Token."}
 		case pe.UnavailableInRegion():
-			return &rpcError{Code: "unavailable", Message: "This song isn't available in your country or region"}
+			return &rpcError{Code: "unavailable", Category: "unavailable", Region: true, Message: "This song isn't available in your country or region"}
 		default:
 			msg := strings.TrimSpace(pe.CustomerMessage)
 			if msg == "" {
@@ -453,7 +456,7 @@ func mapMUTPlaybackError(err error) error {
 	if ampapi.IsUserTokenRejected(err) {
 		return &rpcError{Code: "signIn", Message: "Apple Music didn't accept the sign-in."}
 	}
-	return &rpcError{Code: "unavailable", Message: err.Error()}
+	return mutTransferError(err)
 }
 
 func (p *mutAACPlayer) fetchWebPlayback(ctx context.Context, mut, adamID string) (string, error) {
@@ -495,7 +498,7 @@ func (p *mutAACPlayer) fetchWebPlayback(ctx context.Context, mut, adamID string)
 func (p *mutAACPlayer) fetchAACPlaylist(ctx context.Context, playlistURL string) (mutAACMedia, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playlistURL, nil)
 	if err != nil {
-		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
+		return mutAACMedia{}, mutTransferError(err)
 	}
 	req.Header.Set("User-Agent", playerAgent)
 	client := p.mediaHTTPCli
@@ -504,15 +507,15 @@ func (p *mutAACPlayer) fetchAACPlaylist(ctx context.Context, playlistURL string)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
+		return mutAACMedia{}, mutTransferError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: fmt.Sprintf("playlist HTTP %d", resp.StatusCode)}
+		return mutAACMedia{}, mutStatusError(resp)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
+		return mutAACMedia{}, mutTransferError(err)
 	}
 	return parseAACLCMedia(string(raw), playlistURL)
 }
@@ -558,7 +561,7 @@ func parseAACLCMedia(body, baseURL string) (mutAACMedia, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: err.Error()}
+		return mutAACMedia{}, mutTransferError(err)
 	}
 	if out.MediaURI == "" {
 		return mutAACMedia{}, &rpcError{Code: "unavailable", Message: "AAC playlist has no media URI"}
@@ -655,13 +658,40 @@ func (p *mutAACPlayer) acquireContentKey(ctx context.Context, mut, adamID string
 	return keyHex, nil
 }
 
-type mutMediaStatusError struct{ code int }
+// A transport error can contain the complete signed media URL. Expose only
+// the same retry information that the native resolver gives the host.
+func mutTransferError(err error) *rpcError {
+	var re *rpcError
+	if errors.As(err, &re) {
+		return re
+	}
+	d := playback.Diagnose(err)
+	message := "Apple Music won't play this song"
+	if d.Retryable {
+		message = "The audio service is temporarily unavailable."
+	}
+	return &rpcError{
+		Code: "unavailable", Message: message, Category: d.Code,
+		Status: d.Status, Retryable: d.Retryable, RetryAfterMS: d.RetryAfter.Milliseconds(), Region: d.Region,
+	}
+}
 
-func (e *mutMediaStatusError) Error() string { return fmt.Sprintf("AAC media HTTP %d", e.code) }
+func mutStatusError(resp *http.Response) *rpcError {
+	failure := ampapi.RequestError{StatusCode: resp.StatusCode}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {
+		failure.RetryAfter = ampapi.DefaultRetryDelay(resp.Header)
+	}
+	re := mutTransferError(failure)
+	// A refused CDN URL says nothing about the listener's sign-in.
+	if failure.UserTokenRejected() {
+		re.Category = "unavailable"
+	}
+	return re
+}
 
 func isExpiredMediaErr(err error) bool {
-	var se *mutMediaStatusError
-	return errors.As(err, &se) && (se.code == http.StatusForbidden || se.code == http.StatusNotFound || se.code == http.StatusGone)
+	var re *rpcError
+	return errors.As(err, &re) && re.RetryAfterMS == 0 && (re.Status == http.StatusForbidden || re.Status == http.StatusNotFound || re.Status == http.StatusGone)
 }
 
 func (p *mutAACPlayer) allowedMediaURL(raw string) bool {
@@ -695,7 +725,7 @@ func (p *mutAACPlayer) openMedia(ctx context.Context, mediaURL string) (*http.Re
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, &mutMediaStatusError{code: resp.StatusCode}
+		return nil, mutStatusError(resp)
 	}
 	return resp, nil
 }
@@ -733,7 +763,15 @@ func (p *mutAACPlayer) handleStream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp, err = p.openMedia(ctx, song.media)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			re := mutTransferError(err)
+			status := re.Status
+			if status < 400 || status > 599 {
+				status = http.StatusBadGateway
+			}
+			if re.RetryAfterMS > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt((re.RetryAfterMS+999)/1000, 10))
+			}
+			http.Error(w, re.Message, status)
 			return
 		}
 	}

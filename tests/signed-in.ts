@@ -1,9 +1,10 @@
 // Offline tests mock the helper. This opt-in run uses a real token file and
-// a fresh helper, with volume and listening history off. Print counts only.
+// a fresh helper, with volume and listening history off. Print counts and safe error categories only.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { load } from "./harness.ts";
+import type { CodedError } from "../src/util.ts";
 import type { Playlist, RemoteState, Station } from "../src/types/music.ts";
 
 const file = process.env.APPLE_MUSIC_TOKEN_FILE;
@@ -26,8 +27,16 @@ const step = async (name: string, fn: () => Promise<number | void>) => {
     console.log("ok", name, count ?? "");
   } catch (err) {
     // RPC errors can contain private paths or signed URLs.
-    const code = (err as { code?: string }).code;
-    console.error("FAIL", name, code && /^[A-Za-z_]{1,24}$/.test(code) ? code : "");
+    const { code, category, status, retryAfterMs } = (err ?? {}) as CodedError;
+    const label = (value?: string) => (value && /^[A-Za-z_]{1,24}$/.test(value) ? value : "");
+    console.error(
+      "FAIL",
+      name,
+      label(code),
+      label(category),
+      Number.isInteger(status) ? status : "",
+      Number.isInteger(retryAfterMs) ? retryAfterMs : "",
+    );
     process.exitCode = 1;
   }
 };

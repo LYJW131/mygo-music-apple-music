@@ -1,14 +1,14 @@
 // Commands the model asks for run under bubblewrap, in their own PID
 // namespace, so they can't read this process's environment from /proc, and
 // with no variable that looks like a credential: the runner hands the job a
-// way to ask GitHub for an OIDC token, which buys Anthropic API time. That is
+// way to ask GitHub for an OIDC token and a Vertex AI access token. That is
 // all the sandbox is for. The runner is thrown away after the run, so they
 // may write anywhere the runner's user can.
 
 import { spawn, spawnSync } from "node:child_process";
 
 const SECRET =
-  /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|^ANTHROPIC_|^ACTIONS_|^GITHUB_(OUTPUT|ENV|PATH|STEP_SUMMARY|STATE)$|^RUNNER_TRACKING/i;
+  /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|^VERTEX_|^GCP_|^GOOGLE_|^ANTHROPIC_|^ACTIONS_|^GITHUB_(OUTPUT|ENV|PATH|STEP_SUMMARY|STATE)$|^RUNNER_TRACKING/i;
 
 export function childEnv(env: NodeJS.ProcessEnv, tmp: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};

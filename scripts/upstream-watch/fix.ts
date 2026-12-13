@@ -51,22 +51,37 @@ export function checkFix(fix: Fix, kind: Kind = "fix"): string | null {
   return null;
 }
 
-// claude-opus-5-5 → Claude Opus 5.5; a dated id loses its date, and a
-// gateway's provider/ prefix goes.
+// claude-opus-5-5 → Claude Opus 5.5, gemini-4-neon → Gemini 4 Neon; a dated
+// id loses its date, and a gateway's provider/ prefix goes.
 export function modelName(id: string): string {
   const words = id
     .replace(/^.*\//, "")
     .replace(/-\d{8}$/, "")
-    .split("-");
-  const numbers = words.filter((w) => /^\d+$/.test(w));
-  const names = words.filter((w) => !/^\d+$/.test(w)).map((w) => w[0]!.toUpperCase() + w.slice(1));
-  return [...names, numbers.join(".")].filter(Boolean).join(" ");
+    .split("-")
+    .filter(Boolean);
+  const parts: string[] = [];
+  for (const word of words) {
+    if (/^\d+$/.test(word) && parts.length > 0 && /^\d+(?:\.\d+)*$/.test(parts.at(-1)!)) {
+      parts[parts.length - 1] = `${parts.at(-1)}.${word}`;
+    } else if (/^\d+$/.test(word)) {
+      parts.push(word);
+    } else {
+      parts.push(word[0]!.toUpperCase() + word.slice(1));
+    }
+  }
+  return parts.join(" ");
+}
+
+function modelEmail(id: string): string {
+  const bare = id.replace(/^.*\//, "").toLowerCase();
+  if (bare.startsWith("claude-")) return "noreply@anthropic.com";
+  return "341015624+lyjw-antigravity[bot]@users.noreply.github.com";
 }
 
 // The models that wrote it are its co-authors, and no one else: the commit is
 // lyjw131[bot]'s, and lyjw reviews it.
 export function commitMessage(fix: Fix, models: string[], upstream: string): string {
-  const authors = [...new Set(models.map(modelName))].map((name) => `Co-Authored-By: ${name} <noreply@anthropic.com>`);
+  const authors = [...new Set(models.map((id) => `Co-Authored-By: ${modelName(id)} <${modelEmail(id)}>`))];
   return `${upstreamRefs(fix.body.replace(/\r/g, "").trim(), upstream)}\n\n${authors.join("\n")}`;
 }
 
@@ -110,8 +125,8 @@ export function pullBody(fix: Fix, c: Context): string {
       : `**新功能** · MyGo Music ${release(c.target)} 新给的接口让插件做得到${limits}里原来做不到的事。`;
   const checked =
     c.kind === "fix"
-      ? "这是 Claude 按检查结果写的修改，跑过 `npm run check`。"
-      : `这是 Claude 按检查结果做的新功能，跑过 \`npm run check\`${c.e2e?.length ? `和端到端测试（MyGo ${c.e2e.join("、")}）` : ""}，README 的限制清单和对照表一并改了。`;
+      ? "这是 Gemini 按检查结果写的修改，跑过 `npm run check`。"
+      : `这是 Gemini 按检查结果做的新功能，跑过 \`npm run check\`${c.e2e?.length ? `和端到端测试（MyGo ${c.e2e.join("、")}）` : ""}，README 的限制清单和对照表一并改了。`;
   const other = c.other
     ? `同一次检查的${c.kind === "fix" ? "新功能" : "修复"} PR：${c.other}。两个 PR 都从同一个插件提交开出，互不包含。`
     : "";

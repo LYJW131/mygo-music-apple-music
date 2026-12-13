@@ -17,6 +17,12 @@ import { checkFix, commitMessage, modelName, plan, pullBody } from "../scripts/u
 import { worst } from "../scripts/upstream-watch/breakers.ts";
 import { limitEntry, limitNames, limitsSection, reasonsGiven } from "../scripts/upstream-watch/limits.ts";
 import { childEnv } from "../scripts/upstream-watch/sandbox.ts";
+import {
+  assembleStreamChunks,
+  createVertexClientFromEnv,
+  parseSsePayload,
+  VertexClient,
+} from "../scripts/upstream-watch/vertex.ts";
 
 const file = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -70,6 +76,9 @@ test("commands get no credentials", () => {
       PATH: "/bin",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "x",
       ACTIONS_ID_TOKEN_REQUEST_URL: "y",
+      VERTEX_ACCESS_TOKEN: "v",
+      GCP_WIF_PROVIDER: "p",
+      GOOGLE_APPLICATION_CREDENTIALS: "/g",
       GH_TOKEN: "z",
       GITHUB_OUTPUT: "/o",
       HOME: "/h",
@@ -96,15 +105,17 @@ test("the commit is co-authored by the models that wrote it, and no one else", (
   assert.equal(modelName("claude-opus-5-5"), "Claude Opus 5.5");
   assert.equal(modelName("claude-opus-4-5-20251101"), "Claude Opus 4.5");
   assert.equal(modelName("anthropic/claude-opus-5-5"), "Claude Opus 5.5");
+  assert.equal(modelName("gemini-4-neon"), "Gemini 4 Neon");
+  assert.equal(modelName("google-vertex/gemini-4-neon"), "Gemini 4 Neon");
   const message = commitMessage(
     { ...fix, body: "As #68 did, see a/b#3 and x.com/y#4." },
-    ["claude-opus-5-5", "claude-opus-5-5", "claude-opus-5"],
+    ["claude-opus-5-5", "claude-opus-5-5", "gemini-4-neon"],
     "egoist/mygo-music",
   );
   assert.match(message, /^As egoist\/mygo-music#68 did, see a\/b#3 and x.com\/y#4\./);
   assert.equal(
     message.split("\n\n").at(-1),
-    "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>",
+    "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nCo-Authored-By: Gemini 4 Neon <341015624+lyjw-antigravity[bot]@users.noreply.github.com>",
   );
   assert.doesNotMatch(message, /Signed-off-by|LYJW131/);
 });
@@ -270,4 +281,86 @@ test("the workflow's breakers: each phase's own, and a step timeout past all thr
   assert.ok(step >= most.minutes + 5, `the watch step's ${step} minutes don't outlast the phases' ${most.minutes}`);
   assert.ok(job > step);
   assert.match(workflow, /DAILY_RUNS: 3\n/);
+});
+
+test("vertex SSE assembly preserves thought signatures, merges text chunks, and tracks cached tokens", () => {
+  const sse = [
+    `data: ${JSON.stringify({ modelVersion: "gemini-4-neon", candidates: [{ content: { parts: [{ text: "step 1 ", thought: true }] } }] })}`,
+    `data: ${JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { text: "step 2", thought: true },
+              { functionCall: { name: "bash", args: { command: "ls" } }, thoughtSignature: "sig-abc" },
+            ],
+          },
+        },
+      ],
+    })}`,
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 600, candidatesTokenCount: 50, thoughtsTokenCount: 80 } })}`,
+  ].join("\n\n");
+  const res = assembleStreamChunks(parseSsePayload(sse), "fallback");
+  assert.equal(res.model, "gemini-4-neon");
+  assert.equal(res.finishReason, "STOP");
+  assert.deepEqual(res.parts, [
+    { text: "step 1 step 2", thought: true },
+    { functionCall: { name: "bash", args: { command: "ls" } }, thoughtSignature: "sig-abc" },
+  ]);
+  assert.deepEqual(res.usage, { inputTokens: 400, cachedReadTokens: 600, outputTokens: 130, thoughtTokens: 80 });
+});
+
+test("vertex client fails over to fallback project on 429 and refreshes via OIDC on 401", async () => {
+  const calls: string[] = [];
+  const sseOk = `data: ${JSON.stringify({ modelVersion: "gemini-4-neon", candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } })}\n\n`;
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes("/projects/proj-primary/")) return new Response("rate limited", { status: 429 });
+    if (url.includes("/projects/proj-fallback/") && calls.filter((c) => c.includes("proj-fallback")).length === 1)
+      return new Response("expired", { status: 401 });
+    if (url.startsWith("https://oidc.example/token"))
+      return new Response(JSON.stringify({ value: "gh-jwt" }), { status: 200 });
+    if (url === "https://sts.googleapis.com/v1/token")
+      return new Response(JSON.stringify({ access_token: "sts-tok" }), { status: 200 });
+    if (url.includes("iamcredentials.googleapis.com"))
+      return new Response(JSON.stringify({ accessToken: "fresh-sa-tok" }), { status: 200 });
+    return new Response(sseOk, { status: 200 });
+  };
+  const client = new VertexClient({
+    primary: { projectId: "proj-primary", location: "global", accessToken: "t1" },
+    fallback: {
+      projectId: "proj-fallback",
+      location: "global",
+      accessToken: "t2",
+      wifProvider: "projects/2/locations/global/workloadIdentityPools/gh/providers/oidc",
+      serviceAccount: "bot@proj-fallback.iam.gserviceaccount.com",
+    },
+    oidc: { requestUrl: "https://oidc.example/token?a=1", requestToken: "req-tok" },
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  const res = await client.generate({
+    model: "gemini-4-neon",
+    system: "sys",
+    tools: [],
+    contents: [{ role: "user", parts: [{ text: "hi" }] }],
+    thinkingLevel: "LOW",
+  });
+  assert.equal(res.parts[0]?.text, "ok");
+  assert.ok(calls.some((c) => c.includes("/projects/proj-primary/")));
+  assert.ok(calls.some((c) => c.includes("iamcredentials.googleapis.com")));
+
+  const env: NodeJS.ProcessEnv = {
+    GCP_PROJECT_ID: "p1",
+    VERTEX_ACCESS_TOKEN: "tok1",
+    VERTEX_FALLBACK_ACCESS_TOKEN: "tok2",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req",
+  };
+  createVertexClientFromEnv(env);
+  assert.equal(env.VERTEX_ACCESS_TOKEN, undefined);
+  assert.equal(env.VERTEX_FALLBACK_ACCESS_TOKEN, undefined);
+  assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_URL, undefined);
+  assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
 });

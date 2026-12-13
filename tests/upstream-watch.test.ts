@@ -364,3 +364,39 @@ test("vertex client fails over to fallback project on 429 and refreshes via OIDC
   assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_URL, undefined);
   assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
 });
+
+test("vertex failover tracks per-project Retry-After cooldowns independently", async () => {
+  let clock = 1_000_000;
+  const calls: { project: string; at: number }[] = [];
+  const sseOk = `data: ${JSON.stringify({ modelVersion: "gemini-4-neon", candidates: [{ content: { parts: [{ text: "recovered" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } })}\n\n`;
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    const project = url.includes("/projects/proj-primary/") ? "primary" : "fallback";
+    calls.push({ project, at: clock });
+    if (project === "primary") {
+      if (clock >= 1_030_000) return new Response(sseOk, { status: 200 });
+      return new Response("primary 429", { status: 429, headers: { "retry-after": "30" } });
+    }
+    return new Response("fallback 429", { status: 429, headers: { "retry-after": "15" } });
+  };
+  const client = new VertexClient({
+    primary: { projectId: "proj-primary", location: "global", accessToken: "t1" },
+    fallback: { projectId: "proj-fallback", location: "global", accessToken: "t2" },
+    fetchImpl: fakeFetch,
+    nowImpl: () => clock,
+    sleepImpl: async (ms) => {
+      clock += ms;
+    },
+  });
+  const res = await client.generate({
+    model: "gemini-4-neon",
+    system: "sys",
+    tools: [],
+    contents: [{ role: "user", parts: [{ text: "hi" }] }],
+    thinkingLevel: "LOW",
+  });
+  assert.equal(res.parts[0]?.text, "recovered");
+  const primaryCalls = calls.filter((c) => c.project === "primary");
+  assert.equal(primaryCalls.length, 2);
+  assert.ok(primaryCalls[1]!.at - primaryCalls[0]!.at >= 30_000);
+});

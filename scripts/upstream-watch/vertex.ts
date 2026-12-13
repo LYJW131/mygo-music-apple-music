@@ -78,6 +78,7 @@ export type VertexClientOptions = {
   oidc?: GitHubOidcConfig;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
+  nowImpl?: () => number;
   localTokenProvider?: (projectId: string) => string;
   maxAttempts?: number;
   baseRetryDelayMs?: number;
@@ -89,6 +90,7 @@ export type VertexClientOptions = {
 type RuntimeTarget = VertexTargetConfig & {
   token: string;
   tokenAcquiredAt: number;
+  cooldownUntil: number;
   isFallback: boolean;
 };
 
@@ -116,12 +118,12 @@ export function vertexUrl(projectId: string, location: string, model: string): s
   return `${base}/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 }
 
-export function parseRetryAfterMs(header: string | null | undefined, maxMs: number): number | null {
+export function parseRetryAfterMs(header: string | null | undefined, maxMs: number, now = Date.now()): number | null {
   const value = header?.trim();
   if (!value) return null;
   if (/^\d+$/.test(value)) return Math.min(maxMs, Math.max(500, Number(value) * 1000));
   const at = Date.parse(value);
-  if (!Number.isNaN(at)) return Math.min(maxMs, Math.max(500, at - Date.now()));
+  if (!Number.isNaN(at)) return Math.min(maxMs, Math.max(500, at - now));
   return null;
 }
 
@@ -196,6 +198,7 @@ export function parseSsePayload(text: string): StreamChunk[] {
 }
 
 function defaultLocalToken(projectId: string): string {
+  if (process.env.CI) throw new Error(`Missing Vertex AI access token / OIDC config in CI for ${projectId}`);
   return execFileSync("gcloud", ["auth", "print-access-token", `--project=${projectId}`], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -264,6 +267,7 @@ export class VertexClient {
   private readonly oidc?: GitHubOidcConfig;
   private readonly fetchImpl: typeof fetch;
   private readonly sleepImpl: (ms: number) => Promise<void>;
+  private readonly nowImpl: () => number;
   private readonly localTokenProvider: (projectId: string) => string;
   private readonly maxAttempts: number;
   private readonly baseRetryDelayMs: number;
@@ -272,12 +276,14 @@ export class VertexClient {
   private readonly tokenRefreshAfterMs: number;
 
   constructor(options: VertexClientOptions) {
-    const now = Date.now();
+    this.nowImpl = options.nowImpl ?? Date.now;
+    const now = this.nowImpl();
     this.primary = {
       ...options.primary,
       location: options.primary.location || "global",
       token: options.primary.accessToken ?? "",
       tokenAcquiredAt: options.primary.accessToken ? now : 0,
+      cooldownUntil: 0,
       isFallback: false,
     };
     this.fallback = options.fallback?.projectId
@@ -286,6 +292,7 @@ export class VertexClient {
           location: options.fallback.location || options.primary.location || "global",
           token: options.fallback.accessToken ?? "",
           tokenAcquiredAt: options.fallback.accessToken ? now : 0,
+          cooldownUntil: 0,
           isFallback: true,
         }
       : null;
@@ -304,16 +311,17 @@ export class VertexClient {
 
   private async ensureToken(target: RuntimeTarget, forceRefresh = false): Promise<string> {
     const expired =
-      !target.token || (target.tokenAcquiredAt > 0 && Date.now() - target.tokenAcquiredAt >= this.tokenRefreshAfterMs);
+      !target.token ||
+      (target.tokenAcquiredAt > 0 && this.nowImpl() - target.tokenAcquiredAt >= this.tokenRefreshAfterMs);
     if (!forceRefresh && !expired) return target.token;
     if (this.oidc && target.wifProvider && target.serviceAccount) {
       target.token = await mintTokenViaOidc(this.oidc, target.wifProvider, target.serviceAccount, this.fetchImpl);
-      target.tokenAcquiredAt = Date.now();
+      target.tokenAcquiredAt = this.nowImpl();
       return target.token;
     }
     if (forceRefresh || !target.token) {
       target.token = this.localTokenProvider(target.projectId);
-      target.tokenAcquiredAt = Date.now();
+      target.tokenAcquiredAt = this.nowImpl();
     }
     return target.token;
   }
@@ -381,6 +389,7 @@ export class VertexClient {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
         if (res.ok) {
+          target.cooldownUntil = 0;
           const text = await res.text();
           const chunks = parseSsePayload(text);
           if (!chunks.length) throw new Error("Vertex AI returned an empty SSE stream");
@@ -400,23 +409,28 @@ export class VertexClient {
           }
         }
 
+        const now = this.nowImpl();
+        const targetDelayMs =
+          parseRetryAfterMs(res.headers.get("retry-after"), this.maxRetryDelayMs, now) ??
+          Math.min(this.maxRetryDelayMs, this.baseRetryDelayMs * 2 ** (attempt - 1));
+
         const alternate = this.otherTarget(target);
         if (attempt < this.maxAttempts && FAILOVER_STATUSES.has(res.status) && alternate) {
-          const switched = !target.isFallback;
-          this.active = alternate;
-          const delayMs = switched
-            ? 500
-            : (parseRetryAfterMs(res.headers.get("retry-after"), this.maxRetryDelayMs) ??
-              Math.min(this.maxRetryDelayMs, this.baseRetryDelayMs * 2 ** (attempt - 1)));
-          await this.sleepImpl(delayMs);
+          target.cooldownUntil = now + targetDelayMs;
+          if (alternate.cooldownUntil <= now) {
+            this.active = alternate;
+            await this.sleepImpl(500);
+          } else {
+            const next = alternate.cooldownUntil < target.cooldownUntil ? alternate : target;
+            this.active = next;
+            await this.sleepImpl(Math.max(500, next.cooldownUntil - now));
+          }
           continue;
         }
 
         if (attempt < this.maxAttempts && RETRYABLE_STATUSES.has(res.status)) {
-          const delayMs =
-            parseRetryAfterMs(res.headers.get("retry-after"), this.maxRetryDelayMs) ??
-            Math.min(this.maxRetryDelayMs, this.baseRetryDelayMs * 2 ** (attempt - 1));
-          await this.sleepImpl(delayMs);
+          target.cooldownUntil = now + targetDelayMs;
+          await this.sleepImpl(targetDelayMs);
           continue;
         }
         throw new Error(lastError);

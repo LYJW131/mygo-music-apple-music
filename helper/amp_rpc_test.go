@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
 )
 
 func testDevJWT() string {
@@ -704,5 +707,46 @@ func TestAMPRPCUserTokenRefreshOn401(t *testing.T) {
 	ev := <-h.events
 	if ev["event"] != "tokenRefreshed" || ev["token"] != "fake-media-user-token" {
 		t.Fatalf("expected tokenRefreshed event, got %+v", ev)
+	}
+}
+
+func TestMusicDataFollowsOwnRenewalButNotAnotherLogin(t *testing.T) {
+	h := newRPCTestHarness(t)
+	apple := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Media-User-Token") {
+		case "fake-media-user-token":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "old", "explicit":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			t.Error("unexpected credentials")
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer apple.Close()
+	h.srv.ampCustomize = func(cfg *ampapi.Config) {
+		cfg.APIBase, cfg.AllowInsecureHTTP = apple.URL, true
+	}
+	h.srv.testAuth = &fakeNativeAuth{loggedIn: true}
+	if res := h.call("configure", map[string]any{
+		"dataDir": t.TempDir(), "userToken": "old", "accountId": "acct-1", "devToken": testDevJWT(),
+	}); !res.OK {
+		t.Fatal(res.Error)
+	}
+	list := h.srv.personalData(ampCommonParams{}).Library()
+	for range 2 {
+		if _, err := list.Songs(t.Context(), library.ItemsOptions{}); err != nil {
+			t.Fatalf("renewed identity: %v", err)
+		}
+	}
+	if !h.srv.changeLogin("other", "us", "acct-2", nil) {
+		t.Fatal("change login")
+	}
+	if _, err := list.Songs(t.Context(), library.ItemsOptions{}); !errors.Is(err, amsdk.ErrStaleAccount) {
+		t.Fatalf("retired page source: %v", err)
+	}
+	explicit := h.srv.personalData(ampCommonParams{MediaUserToken: "explicit"})
+	if _, err := explicit.Library().Songs(t.Context(), library.ItemsOptions{}); !ampapi.IsUserTokenRejected(err) {
+		t.Fatalf("explicit credential was replaced: %v", err)
 	}
 }

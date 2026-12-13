@@ -273,12 +273,12 @@ func TestRemotePlaybackLifecycleAndNaturalEOF(t *testing.T) {
 	}
 
 	// Verify in-process amhelper binds zero TCP ports.
-	inProc, err := h.srv.ensureInProcessHelper()
+	media, err := h.srv.playbackSession()
 	if err != nil {
-		t.Fatalf("ensureInProcessHelper: %v", err)
+		t.Fatalf("playbackSession: %v", err)
 	}
-	if inProc.Port() != 0 || !strings.HasPrefix(inProc.BaseURL(), "http://"+amhelper.InProcessHost+"/") {
-		t.Fatalf("expected in-process amhelper with port 0, got port=%d base=%s", inProc.Port(), inProc.BaseURL())
+	if !strings.HasPrefix(media.session.BaseURL(), "http://"+amhelper.InProcessHost+"/") {
+		t.Fatal("expected a private, portless amhelper URL")
 	}
 
 	// 3. devices + useDevice
@@ -419,9 +419,9 @@ func TestCachedSongSkipsResolution(t *testing.T) {
 	}
 
 	// With no resolver at all, only a cache hit can play the production kind.
-	h.srv.cfgMu.Lock()
-	h.srv.resolver = nil
-	h.srv.cfgMu.Unlock()
+	if err := h.srv.media.Load().session.Close(); err != nil {
+		t.Fatal(err)
+	}
 	play2 := h.call("play", map[string]any{
 		"trackId":    "cached-song",
 		"generation": 2,
@@ -689,5 +689,18 @@ func TestSoundCheckGain(t *testing.T) {
 	// -22 LKFS (+6 dB = 1.995x) clamped by peak 0.9 -> 1/0.9 (~1.111)
 	if g := engine.SoundCheckGain(&amhelper.Loudness{LKFS: -22, Peak: 0.9}, true); math.Abs(g-1.0/0.9) > 1e-6 {
 		t.Fatalf("peak-limited gain = %v, want %v", g, 1.0/0.9)
+	}
+}
+
+func TestRadioAvoidsSongTierAndPrefetch(t *testing.T) {
+	s := &remoteServer{audioQuality: "hires"}
+	for _, p := range []streamParams{{TrackID: "ra.978194965", Quality: "hires"}, {Kind: "radio", TrackID: "978194965"}} {
+		if got := s.resolvePlayQuality(p); got != "live" {
+			t.Fatal(got)
+		}
+		raw, _ := json.Marshal(p)
+		if _, err := s.handlePrefetch(raw); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

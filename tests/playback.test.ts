@@ -275,3 +275,166 @@ test("lossless resolution is one helper play call, and upload tracks send kind=u
   const up = rpcs.find((r) => r.method === "play")!;
   assert.equal(up.params.kind, "upload");
 });
+
+test("continuous queues advance exactly once and ignore retired activations", async () => {
+  rpcs.length = 0;
+  settings.transitions = "3";
+  settings.qualityPolicy = "strict";
+  settings.equalizer = "vocal";
+  playResponder = (params) => ({
+    ok: true,
+    result: { activation: 11, trackId: params.trackId, position: 0, duration: 30000 },
+  });
+  try {
+    await remotePlay({ ids: ["100", "101", "102"], start: 0 });
+    await flushAsync();
+    const cfg = rpcs.find((r) => r.method === "configure")!.params;
+    assert.equal(cfg.qualityPolicy.mode, "strict");
+    assert.equal(cfg.equalizer.bands[0].frequency, 2400);
+    const ahead = () => rpcs.filter((r) => r.method === "prefetch").map((r) => r.params);
+    assert.deepEqual(ahead()[0].join, { after: 11, overlapMs: 3000 });
+    const ev = {
+      event: "transitioned",
+      after: 11,
+      activation: 12,
+      trackId: "101",
+      position: 3000,
+      duration: 28000,
+      overlapMs: 3000,
+    };
+    pushEvent!({ ...ev, after: 10 });
+    await flushAsync();
+    assert.equal(ahead().length, 1);
+    pushEvent!(ev);
+    pushEvent!(ev);
+    await flushAsync();
+    assert.equal(ahead().length, 2);
+    assert.equal(ahead()[1].trackId, "102");
+    assert.deepEqual(ahead()[1].join, { after: 12, overlapMs: 3000 });
+    helperState = { ...helperState, trackId: "101", playing: true, ended: false };
+    pushEvent!({ event: "ended", activation: 11, trackId: "101" });
+    await flushAsync();
+    assert.equal((await remoteState())?.trackId, "101");
+    await remotePlay({ ids: ["100", "101", "101"], start: 0 });
+    await flushAsync();
+    assert.equal(ahead().at(-1)?.join, undefined);
+    settings.transitions = "gapless";
+    await remotePlay({ ids: ["100", "101"], start: 0 });
+    await flushAsync();
+    assert.deepEqual(ahead().at(-1)?.join, { after: 11, overlapMs: 0 });
+    const { setSetting } = await import("../src/index.ts");
+    const before = ahead().length;
+    settings.transitions = "6";
+    await setSetting({ key: "transitions", value: "6" });
+    await flushAsync();
+    assert.equal(ahead().length, before + 1);
+    assert.deepEqual(ahead().at(-1)?.join, { after: 11, overlapMs: 6000 });
+    settings.qualityPolicy = "stable";
+    await setSetting({ key: "qualityPolicy", value: "stable" });
+    await flushAsync();
+    assert.equal(ahead().length, before + 2);
+    assert.equal(rpcs.filter((r) => r.method === "configure").at(-1)?.params.qualityPolicy.mode, "stable");
+    settings.equalizer = "bass";
+    await setSetting({ key: "equalizer", value: "bass" });
+    await flushAsync();
+    assert.equal(ahead().length, before + 2);
+    assert.equal(rpcs.filter((r) => r.method === "configure").at(-1)?.params.equalizer.bands[0].frequency, 85);
+    settings.transitions = "";
+    await remotePlay({ ids: ["100", "101"], start: 0 });
+    await flushAsync();
+    assert.equal(ahead().at(-1)?.join, undefined);
+  } finally {
+    playResponder = null;
+    settings.transitions = "";
+    settings.qualityPolicy = "";
+    settings.equalizer = "";
+  }
+});
+
+test("live radio starts at the live edge and never joins a song queue", async () => {
+  rpcs.length = 0;
+  await remotePlay({ ids: ["ra.978194965", "101"], start: 0, position: 12000 });
+  await flushAsync();
+  const play = rpcs.find((r) => r.method === "play")!;
+  assert.equal(play.params.kind, "radio");
+  assert.equal(play.params.position, 0);
+  await remotePlay({ ids: ["101", "ra.978194965"], start: 0 });
+  await flushAsync();
+  assert.equal(
+    rpcs.some((r) => r.method === "prefetch"),
+    false,
+  );
+});
+
+test("an interruption is a paused song and Play retries at the failure position", async () => {
+  rpcs.length = 0;
+  playResponder = (params) => ({
+    ok: true,
+    result: { activation: 31, trackId: params.trackId, position: params.position, duration: 40000 },
+  });
+  try {
+    await remotePlay({ ids: ["100", "101"], start: 0 });
+    helperState = {
+      ...helperState,
+      activation: 31,
+      trackId: "100",
+      failed: true,
+      playing: false,
+      ended: false,
+      position: 1380,
+      duration: 40000,
+    };
+    pushEvent!({
+      event: "error",
+      activation: 31,
+      trackId: "100",
+      position: 1380,
+      message: "Playback was interrupted.",
+    });
+    pushEvent!({ event: "error", activation: 30, trackId: "100", position: 8999, message: "Stale error" });
+    await flushAsync();
+    const state = await remoteState();
+    assert.equal(state?.trackId, "100");
+    assert.equal(state?.playing, false);
+    assert.equal(state?.position, 1380);
+    await remoteResume();
+    const retry = rpcs.filter((r) => r.method === "play").at(-1)!;
+    assert.equal(retry.params.trackId, "100");
+    assert.equal(retry.params.position, 1380);
+    assert.equal(
+      rpcs.some((r) => r.method === "resume"),
+      false,
+    );
+  } finally {
+    playResponder = null;
+    helperState.failed = false;
+  }
+});
+
+test("the host sees the playback cooldown without private helper fields", async () => {
+  playResponder = () => ({
+    ok: false,
+    error: {
+      code: "unavailable",
+      message: "Temporarily unavailable",
+      category: "rateLimited",
+      status: 429,
+      retryable: true,
+      retryAfterMs: 60000,
+      token: "private",
+    },
+  });
+  try {
+    await assert.rejects(remotePlay({ ids: ["123"], start: 0 }), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal("token" in error, false);
+      assert.deepEqual(
+        { ...error },
+        { code: "unavailable", category: "rateLimited", status: 429, retryable: true, retryAfterMs: 60000 },
+      );
+      return true;
+    });
+  } finally {
+    playResponder = null;
+  }
+});

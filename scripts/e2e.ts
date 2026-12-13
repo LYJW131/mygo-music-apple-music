@@ -75,6 +75,9 @@ for (const version of versions) {
     {
       cwd: mygo,
       env: {
+        // Only the helper belongs to a local SDK workspace. Build the
+        // unmodified host against its own release's module graph.
+        GOWORK: "off",
         CGO_ENABLED: "0",
         AM_E2E_PLUGIN: join(root, "dist/plugin"),
         AM_E2E_FAKEAPPLE: fakeapple,

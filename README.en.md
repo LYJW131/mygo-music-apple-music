@@ -89,10 +89,14 @@ Only the differences are listed below: visual ones sit beside their screenshots,
 
   ![Accounts & settings comparison: left MyGo Music + plugin, right Ringo](docs/compare/accounts.jpg)
 
+Both apps offer quality preferences, equalizer presets and device selection.
+
 **Other differences not shown above** (last column names an entry under [What the plugin can't do](#limits)):
 
 | Difference                                                           | MyGo Music + this plugin                    | Ringo                    | Why the plugin lacks it    |
 | -------------------------------------------------------------------- | ------------------------------------------- | ------------------------ | -------------------------- |
+| Signal path                                                          | Helper API                                  | Playback settings        | Audio formats              |
+| Gapless playback and crossfade                                       | Optional for Apple Music queues             | Built in                 | Song transitions           |
 | Autoplay (similar songs once the queue ends)                         | ❌                                          | ✅                       | Autoplay                   |
 | Motion artwork (Home cards, album & artist headers, Now Playing)     | ❌                                          | ✅                       | Layouts and motion artwork |
 | Listening history origin (which album or playlist a song plays from) | Partly: guessed from the page last opened   | ✅                       | Where a song plays from    |
@@ -122,6 +126,8 @@ things the plugin left out, but things the interface doesn't give it yet:
   nowhere in the interface to show a quality.
 - **Lyrics**: of lyrics without any timing, MyGo Music drops LRC lines without a time, and lines all at 0 stay on the
   last one.
+- **Audio formats** are available through the helper’s `signalPath` RPC. MyGo Music’s remote player has no settings view for the source, decoder and output rates.
+- **Song transitions** use a snapshot of this source’s tracks. The plugin cannot see other sources, Repeat One or later queue edits. Keep Follow MyGo Music for mixed queues, Repeat One or frequent reordering. The host also handles the next song when its ID occurs more than once.
 - **Autoplay**: once the queue ends, the app asks the plugin for nothing more (only stations do), so there's no
   Autoplay.
 
@@ -139,7 +145,16 @@ Others come from what a plugin is:
 
 **Audio Quality** in plugin settings supports **Hi-Res Lossless** (default, up to 24-bit/192 kHz ALAC), **Lossless** (up
 to 24-bit/48 kHz ALAC), **Dolby Atmos (Headphones / Speakers)**, **High Efficiency** (HE-AAC), and **High Quality**
-(256 kbps AAC), automatically falling back to the best available tier for each track.
+(256 kbps AAC). **Quality Preference** defaults to trying your selected tier first, with a fallback if it is missing.
+The default policy can reuse a higher-quality cached copy. Prefer Stability tries AAC and then HE-AAC ahead of lossless
+or Atmos, regardless of network speed. With Exact Quality Only, manual tokens and uploaded tracks require High Quality. The equalizer offers Bass Boost and Vocal Boost and defaults to off.
+
+For Apple Music queues, set **Song Transitions** to Gapless or choose a 3, 6 or 9 second crossfade. The overlap shortens
+when the next track arrives late. Switch outputs in the MyGo Music device menu and select the system output to follow
+the default again. AAC padding can remain when reliable timing or edit information is unavailable.
+
+If automatic recovery fails, the interrupted song stays selected. Press Play to retry from the last position.
+Live radio reconnects at the live edge.
 
 <a id="media-user-token"></a>
 

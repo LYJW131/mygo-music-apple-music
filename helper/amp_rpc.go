@@ -16,7 +16,9 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/ampapi/browse"
 	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 type ampCommonParams struct {
@@ -120,6 +122,46 @@ func (s *remoteServer) resolveMUT(override string) string {
 	return strings.TrimSpace(s.currentUserToken())
 }
 
+// Capture credentials once per RPC. A caller-supplied token must never be
+// substituted with the host's active login on a rejected page.
+func (s *remoteServer) musicData(sf, token, override string) *amsdk.Data {
+	cfg := amsdk.DataConfig{API: s.sharedAMPClient(), Scope: playback.Scope{Storefront: sf}, MediaUserToken: amsdk.FixedToken(token)}
+	if strings.TrimSpace(override) != "" {
+		return amsdk.NewData(cfg)
+	}
+	s.cfgMu.Lock()
+	rev := s.loginRev
+	s.cfgMu.Unlock()
+	cfg.Current = func() bool {
+		s.cfgMu.Lock()
+		defer s.cfgMu.Unlock()
+		return s.loginRev == rev && s.userToken == token
+	}
+	cfg.MediaUserToken = func(ctx context.Context, refresh bool) (string, error) {
+		s.cfgMu.Lock()
+		current := token
+		s.cfgMu.Unlock()
+		if !refresh {
+			return current, nil
+		}
+		fresh, err := s.refreshNativeTokenForAMP(ctx, current)
+		if err == nil && fresh != "" {
+			// changeLogin advanced exactly once for this renewal. A later
+			// login or sign-out must still fail the SDK's identity check.
+			s.cfgMu.Lock()
+			token = fresh
+			rev++
+			s.cfgMu.Unlock()
+		}
+		return fresh, err
+	}
+	return amsdk.NewData(cfg)
+}
+
+func (s *remoteServer) personalData(p ampCommonParams) *amsdk.Data {
+	return s.musicData("", s.resolveMUT(p.MediaUserToken), p.MediaUserToken)
+}
+
 func (s *remoteServer) resolveLanguage(override string) string {
 	if lang := strings.TrimSpace(override); lang != "" {
 		return lang
@@ -164,13 +206,16 @@ func (s *remoteServer) refreshNativeTokenForAMP(ctx context.Context, rejected st
 	if s.isMUTMode() || strings.TrimSpace(os.Getenv("AMHELPER_APPLE")) != "" {
 		return "", nil
 	}
+	guard, selector := s.guardLogin(&rejected)
 	if s.testAuth != nil {
-		tok, err := s.testAuth.MediaUserToken(ctx, "", true)
+		tok, err := s.testAuth.MediaUserToken(ctx, selector, true)
 		if err != nil {
 			return "", err
 		}
 		if strings.TrimSpace(tok.MusicToken) != "" && tok.MusicToken != rejected {
-			s.applySignedInToken(tok.MusicToken, tok.Region)
+			if !s.changeLogin(tok.MusicToken, tok.Region, tok.AccountID, guard) {
+				return "", nil
+			}
 			s.emitTokenRefreshed(tok)
 			return tok.MusicToken, nil
 		}
@@ -180,12 +225,14 @@ func (s *remoteServer) refreshNativeTokenForAMP(ctx context.Context, rejected st
 	if err != nil || !mgr.Ready() {
 		return "", nil
 	}
-	tok, err := mgr.MediaUserToken(ctx, "", true)
+	tok, err := mgr.MediaUserToken(ctx, selector, true)
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(tok.MusicToken) != "" && tok.MusicToken != rejected {
-		s.applySignedInToken(tok.MusicToken, tok.Region)
+		if !s.changeLogin(tok.MusicToken, tok.Region, tok.AccountID, guard) {
+			return "", nil
+		}
 		s.emitTokenRefreshed(tok)
 		return tok.MusicToken, nil
 	}
@@ -695,13 +742,12 @@ func (s *remoteServer) handleAMPSearch(raw json.RawMessage) (any, error) {
 			types = []string{"playlists"}
 		}
 	}
-	res, err := browse.New(s.sharedAMPClient()).Search(s.ctx, sf, p.Term, browse.SearchOptions{
-		Types:          types,
-		Limit:          p.Limit,
-		Offset:         p.Offset,
-		Language:       s.resolveLanguage(p.Language),
-		MediaUserToken: mut,
-		ServerBubbles:  p.ServerBubbles,
+	res, err := s.musicData(sf, mut, p.MediaUserToken).Catalog().Search(s.ctx, p.Term, browse.SearchOptions{
+		Types:         types,
+		Limit:         p.Limit,
+		Offset:        p.Offset,
+		Language:      s.resolveLanguage(p.Language),
+		ServerBubbles: p.ServerBubbles,
 	})
 	if err != nil {
 		return nil, err
@@ -786,11 +832,10 @@ func (s *remoteServer) handleAMPCharts(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	page, err := browse.New(s.sharedAMPClient()).Charts(s.ctx, sf, browse.ChartsOptions{
-		Genre:          p.Genre,
-		Limit:          p.Limit,
-		Language:       s.resolveLanguage(p.Language),
-		MediaUserToken: mut,
+	page, err := s.musicData(sf, mut, p.MediaUserToken).Catalog().Charts(s.ctx, browse.ChartsOptions{
+		Genre:    p.Genre,
+		Limit:    p.Limit,
+		Language: s.resolveLanguage(p.Language),
 	})
 	if err != nil {
 		return nil, err
@@ -814,15 +859,10 @@ func (s *remoteServer) handleAMPRecommendations(raw json.RawMessage) (any, error
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	lang := s.resolveLanguage(p.Language)
-	page, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (*browse.Page, error) {
-		return browse.New(s.sharedAMPClient()).ListenNow(s.ctx, tok, browse.ListenNowOptions{
-			Timezone: p.Timezone,
-			Language: lang,
-		})
+	data := s.personalData(p.ampCommonParams)
+	page, err := data.Home(s.ctx, browse.ListenNowOptions{
+		Timezone: p.Timezone,
+		Language: s.resolveLanguage(p.Language),
 	})
 	if err != nil {
 		return nil, err
@@ -1299,9 +1339,6 @@ func (s *remoteServer) handleAMPLibraryAlbums(raw json.RawMessage) (any, error) 
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
 	opts := library.ItemsOptions{
 		Sort:          p.Sort,
 		NewestFirst:   p.NewestFirst,
@@ -1310,9 +1347,8 @@ func (s *remoteServer) handleAMPLibraryAlbums(raw json.RawMessage) (any, error) 
 		Limit:         p.Limit,
 		Language:      s.resolveLanguage(p.Language),
 	}
-	page, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Page, error) {
-		return library.New(s.sharedAMPClient()).Items(s.ctx, tok, library.KindAlbums, opts)
-	})
+	data := s.personalData(p.ampCommonParams)
+	page, err := data.Library().Items(s.ctx, library.KindAlbums, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,21 +1377,13 @@ func (s *remoteServer) handleAMPLibrarySongs(raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	l := library.New(s.sharedAMPClient())
+	data := s.personalData(p.ampCommonParams)
 	var (
 		page library.Page
 		err  error
 	)
 	if pid := strings.TrimSpace(p.PlaylistID); pid != "" {
-		page, err = withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Page, error) {
-			return l.PlaylistTracks(s.ctx, tok, pid, p.Offset, p.Limit)
-		})
-		if err != nil && ampapi.IsNotFound(err) {
-			return map[string]any{"tracks": []ampTrackDTO{}, "total": 0, "more": false, "next": ""}, nil
-		}
+		page, err = data.Playlists().Tracks(s.ctx, pid, p.Offset, p.Limit)
 	} else {
 		opts := library.ItemsOptions{
 			Sort:          p.Sort,
@@ -1365,12 +1393,10 @@ func (s *remoteServer) handleAMPLibrarySongs(raw json.RawMessage) (any, error) {
 			Limit:         p.Limit,
 			Language:      s.resolveLanguage(p.Language),
 		}
-		page, err = withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Page, error) {
-			return l.Items(s.ctx, tok, library.KindSongs, opts)
-		})
-		if err != nil && ampapi.IsNotFound(err) {
-			return map[string]any{"tracks": []ampTrackDTO{}, "total": 0, "more": false, "next": ""}, nil
-		}
+		page, err = data.Library().Items(s.ctx, library.KindSongs, opts)
+	}
+	if err != nil && ampapi.IsNotFound(err) {
+		return map[string]any{"tracks": []ampTrackDTO{}, "total": 0, "more": false, "next": ""}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -1401,22 +1427,15 @@ func (s *remoteServer) handleAMPLibraryPlaylists(raw json.RawMessage) (any, erro
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	l := library.New(s.sharedAMPClient())
+	l := s.personalData(p.ampCommonParams).Library()
 	lang := s.resolveLanguage(p.Language)
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	if !p.All {
-		page, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Page, error) {
-			return l.Items(s.ctx, tok, library.KindPlaylists, library.ItemsOptions{
-				Offset:   p.Offset,
-				Limit:    limit,
-				Language: lang,
-			})
+		page, err := l.Items(s.ctx, library.KindPlaylists, library.ItemsOptions{
+			Offset: p.Offset, Limit: limit, Language: lang,
 		})
 		if err != nil {
 			return nil, err
@@ -1441,12 +1460,8 @@ func (s *remoteServer) handleAMPLibraryPlaylists(raw json.RawMessage) (any, erro
 	offset := p.Offset
 	total := 0
 	for len(all) < maxItems {
-		page, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Page, error) {
-			return l.Items(s.ctx, tok, library.KindPlaylists, library.ItemsOptions{
-				Offset:   offset,
-				Limit:    limit,
-				Language: lang,
-			})
+		page, err := l.Items(s.ctx, library.KindPlaylists, library.ItemsOptions{
+			Offset: offset, Limit: limit, Language: lang,
 		})
 		if err != nil {
 			return nil, err
@@ -1792,12 +1807,7 @@ func (s *remoteServer) handleAMPCreatePlaylist(raw json.RawMessage) (any, error)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	item, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (library.Item, error) {
-		return library.New(s.sharedAMPClient()).CreatePlaylist(s.ctx, tok, p.Name, p.Description)
-	})
+	item, err := s.personalData(p.ampCommonParams).Playlists().Create(s.ctx, p.Name, p.Description)
 	if err != nil {
 		return nil, err
 	}
@@ -1817,12 +1827,7 @@ func (s *remoteServer) handleAMPRenamePlaylist(raw json.RawMessage) (any, error)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	_, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (struct{}, error) {
-		return struct{}{}, library.New(s.sharedAMPClient()).RenamePlaylist(s.ctx, tok, p.ID, p.Name)
-	})
+	err := s.personalData(p.ampCommonParams).Playlists().Rename(s.ctx, p.ID, p.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -1837,16 +1842,19 @@ func (s *remoteServer) handleAMPDeletePlaylist(raw json.RawMessage) (any, error)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	_, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (struct{}, error) {
-		return struct{}{}, library.New(s.sharedAMPClient()).DeletePlaylist(s.ctx, tok, p.ID)
-	})
+	err := s.personalData(p.ampCommonParams).Playlists().Delete(s.ctx, p.ID)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+func playlistSongs(ids []string) []amsdk.Song {
+	songs := make([]amsdk.Song, len(ids))
+	for i, id := range ids {
+		songs[i] = amsdk.SongFromID(id)
+	}
+	return songs
 }
 
 func (s *remoteServer) handleAMPAddToPlaylist(raw json.RawMessage) (any, error) {
@@ -1858,12 +1866,7 @@ func (s *remoteServer) handleAMPAddToPlaylist(raw json.RawMessage) (any, error) 
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	_, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (struct{}, error) {
-		return struct{}{}, library.New(s.sharedAMPClient()).AddPlaylistTracks(s.ctx, tok, p.ID, p.TrackIDs)
-	})
+	err := s.personalData(p.ampCommonParams).Playlists().Add(s.ctx, p.ID, playlistSongs(p.TrackIDs)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1879,12 +1882,7 @@ func (s *remoteServer) handleAMPRemoveFromPlaylist(raw json.RawMessage) (any, er
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	_, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (struct{}, error) {
-		return struct{}{}, library.New(s.sharedAMPClient()).RemovePlaylistTracks(s.ctx, tok, p.ID, p.TrackIDs)
-	})
+	err := s.personalData(p.ampCommonParams).Playlists().Remove(s.ctx, p.ID, playlistSongs(p.TrackIDs)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1901,12 +1899,7 @@ func (s *remoteServer) handleAMPReorderPlaylist(raw json.RawMessage) (any, error
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if s.resolveMUT(p.MediaUserToken) == "" {
-		return nil, library.ErrMediaUserTokenRequired
-	}
-	_, err := withUserTokenRetry(s.ctx, s, p.MediaUserToken, func(tok string) (struct{}, error) {
-		return struct{}{}, library.New(s.sharedAMPClient()).ReorderPlaylistTracks(s.ctx, tok, p.ID, p.From, p.To)
-	})
+	err := s.personalData(p.ampCommonParams).Playlists().Move(s.ctx, p.ID, p.From, p.To)
 	if err != nil {
 		return nil, err
 	}

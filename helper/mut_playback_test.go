@@ -131,12 +131,14 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		cfg.WebPlaybackURL = srv.URL + "/webPlayback"
 		cfg.AllowInsecureHTTP = true
 	}
-	h.srv.mut.webPlaybackURL = srv.URL + "/webPlayback"
-	h.srv.mut.allowInsecure = true
-	h.srv.mut.keyOverride = func(context.Context, string, mutAACMedia) (string, error) {
-		return keyHex, nil
-	}
+	h.srv.mutCustomize = func(m *mutAACPlayer) {
+		m.webPlaybackURL = srv.URL + "/webPlayback"
+		m.allowInsecure = true
+		m.keyOverride = func(context.Context, string, mutAACMedia) (string, error) {
+			return keyHex, nil
+		}
 
+	}
 	// Build a valid far-future dev JWT so ampapi does not scrape music.apple.com.
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":4000000000}`))
 	devJWT := "e30." + payload + ".sig"
@@ -148,7 +150,7 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		"userToken":        "my-mut-token",
 		"devToken":         devJWT,
 		"listeningHistory": false,
-		"songCacheMB":      -1,
+		"songCacheMB":      16,
 	})
 	if !cfgRes.OK {
 		t.Fatalf("configure failed: %+v", cfgRes.Error)
@@ -188,17 +190,29 @@ func TestMUTModeCENCPlaybackInProcess(t *testing.T) {
 		t.Fatal("timed out waiting for MUT AAC ended event")
 	}
 
+	// The file is stored once as AAC. Each play reports its own requested
+	// tier, including a later request that needs no fallback.
+	for _, ask := range []string{"hires", "high"} {
+		replay := h.call("play", map[string]any{"trackId": "1783644604", "generation": 2, "kind": "catalog", "quality": ask})
+		if !replay.OK {
+			t.Fatal(replay.Error)
+		}
+		path := mustMap(t, h.call("signalPath", nil).Result)
+		if path["cached"] != true || path["requestedQuality"] != ask || path["quality"] != "high" || (path["fallbackReason"] == "fixed") != (ask != "high") {
+			t.Fatalf("cached selection %+v", path)
+		}
+	}
 	// Verify failureType 2002 -> signIn and 3076 -> unavailable.
 	badTok := h.call("play", map[string]any{"trackId": "999002", "kind": "catalog", "generation": 2})
 	if badTok.OK || badTok.Error == nil || badTok.Error.Code != "signIn" {
 		t.Fatalf("failureType 2002 expected signIn, got %+v", badTok)
 	}
 	badReg := h.call("play", map[string]any{"trackId": "999076", "kind": "catalog", "generation": 3})
-	if badReg.OK || badReg.Error == nil || badReg.Error.Code != "unavailable" {
+	if badReg.OK || badReg.Error == nil || badReg.Error.Code != "unavailable" || !badReg.Error.Region {
 		t.Fatalf("failureType 3076 expected unavailable, got %+v", badReg)
 	}
-	if h.srv.mut.mediaHTTPCli == nil || h.srv.mut.mediaHTTPCli.Timeout != 0 {
-		t.Fatalf("MUT media HTTP client must not set overall Timeout, got %+v", h.srv.mut.mediaHTTPCli)
+	if h.srv.media.Load().mut.mediaHTTPCli == nil || h.srv.media.Load().mut.mediaHTTPCli.Timeout != 0 {
+		t.Fatalf("MUT media HTTP client must not set overall Timeout, got %+v", h.srv.media.Load().mut.mediaHTTPCli)
 	}
 }
 
@@ -238,5 +252,67 @@ func TestMUTPipeCancelReturnsErrorNotEOF(t *testing.T) {
 	_, err = resp.Body.Read(buf[:])
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Read after cancel returned err = %v, want context.Canceled", err)
+	}
+}
+
+// Playlist and audio failures must not copy a signed URL into a host error.
+func TestManualPlaybackDiagnostics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "private response body", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	p := newMUTAACPlayer(t.Context(), srv.Client(), nil, func() string { return "" })
+	defer p.Close()
+	p.allowInsecure = true
+	signed := srv.URL + "/private/part?signature=hidden"
+	p.tracks["42"] = mutAACEntry{Media: signed, KeyHex: "not-used", Seconds: 60}
+	for _, which := range []string{"playlist", "media"} {
+		for _, cancelled := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			if cancelled {
+				cancel()
+			}
+			var err error
+			if which == "playlist" {
+				_, err = p.fetchAACPlaylist(ctx, signed)
+			} else {
+				_, err = p.Resolve(ctx, "42")
+			}
+			cancel()
+			var re *rpcError
+			if !errors.As(err, &re) || re.Code != "unavailable" {
+				t.Fatalf("%s: missing RPC failure", which)
+			}
+			b, e := json.Marshal(re)
+			if e != nil || bytes.Contains(b, []byte("private")) || bytes.Contains(b, []byte("hidden")) {
+				t.Errorf("%s: private media details in RPC error", which)
+			}
+			if cancelled {
+				if re.Category != "canceled" || re.Retryable {
+					t.Errorf("%s: cancellation lost", which)
+				}
+			} else if re.Status != 429 || re.Category != "rateLimited" || !re.Retryable || re.RetryAfterMS != 60000 {
+				t.Errorf("%s: lost HTTP status or cooldown", which)
+			}
+		}
+	}
+	// A CDN refusal can renew the URL, but never ahead of the server's cooldown.
+	resp := &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}
+	if re := mutStatusError(resp); !isExpiredMediaErr(re) || re.Category == "signIn" {
+		t.Error("a refused media URL must not trigger a fresh account login")
+	}
+	resp.Header.Set("Retry-After", "60")
+	if isExpiredMediaErr(mutStatusError(resp)) {
+		t.Error("URL renewal bypassed the server cooldown")
+	}
+	// A decoder retry reopens the same media from the in-process URL.
+	p.active["42"] = mutActiveTrack{media: signed, key: make([]byte, 16)}
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/42.m4a", nil)
+	req.SetPathValue("file", "42.m4a")
+	w := httptest.NewRecorder()
+	p.handleStream(w, req)
+	if w.Code != 429 || w.Header().Get("Retry-After") != "60" || bytes.Contains(w.Body.Bytes(), []byte("private")) {
+		t.Error("reopening the media lost the cooldown or exposed private details")
 	}
 }

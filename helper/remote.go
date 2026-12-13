@@ -1045,24 +1045,18 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 			Format:           player.Format{Codec: "aac"},
 		})
 	}
-	useMUT := s.useMUTForTrack(p)
-	cacheQuality := quality
-	var cachedSelection *player.StreamInfo
-	if useMUT {
-		cacheQuality = "high"
-		cachedSelection = &player.StreamInfo{Quality: p.fixed.ActualQuality, RequestedQuality: p.fixed.RequestedQuality, FallbackReason: p.fixed.FallbackReason}
+	if !s.useMUTForTrack(p) {
+		req := playback.Request{ID: p.TrackID, Kind: playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))), Quality: quality, Ahead: ahead, Policy: p.policy}
+		return s.engine.PrepareSong(resolveCtx, streamCtx, p.media.session, p.cacheKey(quality), req)
 	}
-	if p.isRadio() {
-		cacheQuality = ""
-	}
-	// A cache probe has no URL. A song already decrypted and kept plays without
-	// resolving it again.
+	// Manual-token playback has its own fixed-AAC resolver and renewal.
+	const cacheQuality = "high"
 	probe, probeErr := s.engine.PrepareTrack(resolveCtx, streamCtx, player.TrackRequest{
 		Key:              p.cacheKey(cacheQuality),
 		TrackID:          p.TrackID,
 		CacheID:          playback.ScopedID(p.scope(quality), p.TrackID),
 		Quality:          cacheQuality,
-		Info:             cachedSelection,
+		Info:             &player.StreamInfo{Quality: p.fixed.ActualQuality, RequestedQuality: p.fixed.RequestedQuality, FallbackReason: p.fixed.FallbackReason},
 		ExpectedDuration: time.Duration(p.Duration) * time.Millisecond,
 	})
 	if probeErr == nil {
@@ -1072,37 +1066,21 @@ func (s *remoteServer) prepareHandle(streamCtx, resolveCtx context.Context, p st
 		return nil, probeErr
 	}
 
-	var st *playback.Stream
-	var err error
-	req := playback.Request{ID: p.TrackID, Kind: playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))), Quality: quality, Ahead: ahead, Policy: p.policy}
-	if useMUT {
-		st, err = p.media.mut.Resolve(resolveCtx, p.TrackID)
-		if err == nil {
-			st.CacheScope = p.scope(quality)
-			st.RequestedQuality = p.fixed.RequestedQuality
-			st.FallbackReason = p.fixed.FallbackReason
-		}
-	} else {
-		st, err = p.media.session.Resolve(resolveCtx, req)
-	}
+	st, err := p.media.mut.Resolve(resolveCtx, p.TrackID)
 	if err != nil {
 		return nil, err
 	}
 	if resolveCtx.Err() != nil {
 		return nil, &rpcError{Code: "unavailable", Message: "play preparation timed out"}
 	}
+	st.CacheScope = p.scope(quality)
+	st.RequestedQuality = p.fixed.RequestedQuality
+	st.FallbackReason = p.fixed.FallbackReason
 	track := player.TrackRequestFromStream(p.cacheKey(quality), p.TrackID, st)
 	track.Quality = cacheQuality
-	if cacheQuality == "" || st.Quality == "live" {
-		track.Quality = ""
-		track.Recovery.Retries = -1
-	} else if useMUT {
-		track.Recovery.Refresh = func(ctx context.Context) (*playback.Stream, error) {
-			p.media.mut.forgetTrack(p.TrackID)
-			return p.media.mut.Resolve(ctx, p.TrackID)
-		}
-	} else {
-		track.Recovery.Refresh = player.RefreshStream(p.media.session, req, st)
+	track.Recovery.Refresh = func(ctx context.Context) (*playback.Stream, error) {
+		p.media.mut.forgetTrack(p.TrackID)
+		return p.media.mut.Resolve(ctx, p.TrackID)
 	}
 	return s.engine.PrepareTrack(resolveCtx, streamCtx, track)
 }

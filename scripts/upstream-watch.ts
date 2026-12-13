@@ -1,7 +1,8 @@
-// Has Claude check a MyGo Music release against the plugin, and writes its
-// report as JSON. The Upstream workflow runs it; it can be run by hand too:
+// Has Vertex AI Gemini check a MyGo Music release against the plugin, and
+// writes its report as JSON. The Upstream workflow runs it; it can be run by
+// hand too:
 //
-//   node scripts/upstream-watch.ts --upstream ../mygo-music --base v0.1.21 --target v0.1.22 --out /tmp/watch
+//   GCP_PROJECT_ID=... node scripts/upstream-watch.ts --upstream ../mygo-music --base v0.1.21 --target v0.1.22 --out /tmp/watch
 //
 // With --fix, a report that says the plugin needs a change is followed by the
 // change: the model makes it in the plugin's tree, `npm run check` has to
@@ -11,19 +12,11 @@
 // by the feature, made the same way from the same commit, and checked end to
 // end as well: feature.json and feature-changes.json.
 //
-// In GitHub Actions it signs in to the Anthropic API with the job's OIDC
-// token (workload identity federation, the ANTHROPIC_* variables the workflow
-// sets); elsewhere the SDK finds credentials as usual (ANTHROPIC_API_KEY and
-// ANTHROPIC_BASE_URL, or a profile from `ant auth login`).
+// In GitHub Actions, google-github-actions/auth mints short-lived Vertex AI
+// access tokens via keyless OIDC WIF (VERTEX_ACCESS_TOKEN and optional
+// VERTEX_FALLBACK_ACCESS_TOKEN) with automatic in-memory refresh; locally it
+// falls back to `gcloud auth print-access-token`.
 
-import Anthropic from "@anthropic-ai/sdk";
-import { oidcFederationProvider } from "@anthropic-ai/sdk/lib/credentials/oidc-federation";
-import type {
-  BetaContentBlockParam,
-  BetaMessageParam,
-  BetaTool,
-  BetaToolResultBlockParam,
-} from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -51,6 +44,13 @@ import {
   type Usage,
 } from "./upstream-watch/report.ts";
 import { clip, hasBwrap, quote, run, type Ran } from "./upstream-watch/sandbox.ts";
+import {
+  createVertexClientFromEnv,
+  type ThinkingLevel,
+  type VertexContent,
+  type VertexPart,
+  type VertexTool,
+} from "./upstream-watch/vertex.ts";
 
 const { values: args } = parseArgs({
   options: {
@@ -60,10 +60,8 @@ const { values: args } = parseArgs({
     target: { type: "string" },
     notes: { type: "string" },
     out: { type: "string" },
-    model: { type: "string", default: "claude-fable-5-2" },
+    model: { type: "string", default: "gemini-4-neon" },
     effort: { type: "string", default: "medium" },
-    // fast: the model's fast mode, at twice the price.
-    speed: { type: "string", default: "standard" },
     minutes: { type: "string", default: "30" },
     dollars: { type: "string", default: "10" },
     fakeapple: { type: "string", default: "fakeapple" },
@@ -86,8 +84,15 @@ if (!args.upstream || !args.base || !args.target || !args.out) {
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const effort = args.effort as (typeof EFFORTS)[number];
 if (!EFFORTS.includes(effort)) throw new Error(`--effort is one of ${EFFORTS.join(", ")}`);
-const fast = args.speed === "fast";
-if (!fast && args.speed !== "standard") throw new Error("--speed is standard or fast");
+const THINKING_LEVELS: Record<(typeof EFFORTS)[number], ThinkingLevel> = {
+  low: "LOW",
+  medium: "MEDIUM",
+  high: "HIGH",
+  xhigh: "HIGH",
+  max: "HIGH",
+};
+const thinkingLevel = THINKING_LEVELS[effort];
+
 // Breakers, for the check, the fix and the feature (breakers.ts).
 const minutes = Number(args.minutes);
 const dollars = Number(args.dollars);
@@ -118,43 +123,10 @@ const places: Places = {
 const started = Date.now();
 const bwrap = hasBwrap();
 if (!bwrap && process.env.CI)
-  throw new Error("bubblewrap can't make a sandbox here; the commands would see the OIDC request token");
+  throw new Error("bubblewrap can't make a sandbox here; the commands would see the Vertex AI credentials");
 if (!bwrap) console.error("No bubblewrap: commands run unsandboxed.");
 
-const client = new Anthropic({ ...auth(), maxRetries: 4, timeout: 10 * 60_000 });
-
-function auth(): ConstructorParameters<typeof Anthropic>[0] {
-  const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-  const token = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  if (!url || !token) return {};
-  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  const need = (name: string) =>
-    process.env[name] ||
-    (() => {
-      throw new Error(`${name} isn't set`);
-    })();
-  return {
-    credentials: oidcFederationProvider({
-      // GitHub's token lasts minutes and the exchange is redone when Anthropic's
-      // expires, so each exchange asks GitHub for a fresh one.
-      identityTokenProvider: async () => {
-        const res = await fetch(`${url}&audience=${encodeURIComponent("https://api.anthropic.com")}`, {
-          headers: { authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!res.ok) throw new Error(`GitHub's OIDC token: ${res.status}`);
-        return ((await res.json()) as { value: string }).value;
-      },
-      federationRuleId: need("ANTHROPIC_FEDERATION_RULE_ID"),
-      organizationId: need("ANTHROPIC_ORGANIZATION_ID"),
-      serviceAccountId: process.env.ANTHROPIC_SERVICE_ACCOUNT_ID,
-      workspaceId: process.env.ANTHROPIC_WORKSPACE_ID,
-      baseURL: "https://api.anthropic.com",
-      fetch,
-    }),
-  };
-}
+const client = createVertexClientFromEnv(process.env);
 
 function sh(command: string, timeoutMs = 120_000, sandboxed = true, cwd = plugin): Promise<Ran> {
   return run(command, { cwd, bwrap: sandboxed && bwrap, tmp: scratch, timeoutMs });
@@ -197,7 +169,7 @@ function openPulls(text: string): OpenPull[] {
   );
 }
 
-const tools: BetaTool[] = [
+const tools: VertexTool[] = [
   {
     name: "bash",
     description: `Runs a bash command and returns its output (stdout and stderr, clipped to 30000 characters) and exit code. The working directory is ${plugin}. Each call is a fresh shell: processes it starts end with it, so start a server and probe it in the same command. Default timeout 120 s, at most 1200.`,
@@ -243,23 +215,20 @@ const tools: BetaTool[] = [
   {
     name: "submit_report",
     description: "Hands in the report. Call it once, when you are done checking.",
-    input_schema: REPORT_SCHEMA as unknown as BetaTool["input_schema"],
-    strict: true,
+    input_schema: REPORT_SCHEMA as unknown as Record<string, unknown>,
   },
   // Listed from the start, so the tools stay the same and the cache holds.
   {
     name: "submit_fix",
     description:
       "Only when asked, after the report: hands in the change you made in the plugin's tree. npm run check runs on it first; if that fails you get its output, so fix it and call again.",
-    input_schema: FIX_SCHEMA as unknown as BetaTool["input_schema"],
-    strict: true,
+    input_schema: FIX_SCHEMA as unknown as Record<string, unknown>,
   },
   {
     name: "submit_feature",
     description:
       "Only when asked, after the report: hands in the feature you made in the plugin's tree. npm run check and the end-to-end test run on it first; if one fails you get its output, so fix it and call again.",
-    input_schema: FIX_SCHEMA as unknown as BetaTool["input_schema"],
-    strict: true,
+    input_schema: FIX_SCHEMA as unknown as Record<string, unknown>,
   },
 ];
 
@@ -270,7 +239,6 @@ let asked: Kind | null = null;
 // The entries the feature handed in takes out of the list.
 let lifted: string[] = [];
 let toolCalls = 0;
-// The models that answered: the server can fall back to another.
 const models = new Set<string>();
 // When the phase under way stops, which bash's timeouts keep to.
 let hardStop = started + minutes * HARD * 60_000;
@@ -397,21 +365,21 @@ async function take(kind: Kind, input: Fix): Promise<string> {
 const transcript = createWriteStream(join(out, "transcript.jsonl"), { flags: "w" });
 const log = (entry: object) => transcript.write(`${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 
-const messages: BetaMessageParam[] = [{ role: "user", content: first(places, notes, commits, stat, limits, open) }];
+const firstPrompt = first(places, notes, commits, stat, limits, open);
+const contents: VertexContent[] = [{ role: "user", parts: [{ text: firstPrompt }] }];
 const systemText = system(places);
-log({ system: systemText, first: messages[0]!.content });
+log({ system: systemText, first: firstPrompt });
 
-const totals = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+const totals = { input: 0, cacheRead: 0, output: 0, thought: 0 };
 let turns = 0;
-// Dollars per million tokens: input, 5-minute cache writes, cache reads,
-// output. Each turn is priced by the model that answered it, as a fallback
-// can be another; one not listed is priced as the dearest, so the breakers
-// stay on the safe side. Fast mode doubles all of them.
-const PRICES: Record<string, [number, number, number, number]> = {
-  "claude-fable-5-2": [8, 10, 0.2, 40],
-  "claude-fable-5-1": [10, 12.5, 0.25, 50],
-  "claude-opus-5-5": [4, 5, 0.2, 20],
+// Dollars per million tokens: uncached input, cached input reads, output
+// (including thoughts). Unlisted models use the dearest rate so the breakers
+// stay on the safe side.
+const PRICES: Record<string, [number, number, number]> = {
+  "gemini-4-neon": [2, 0.2, 12],
+  "gemini-4-hydrogen": [0.5, 0.05, 3],
 };
+const BLOCKED_FINISH = new Set(["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"]);
 let dollarsSpent = 0;
 const spent = () => dollarsSpent;
 
@@ -423,6 +391,12 @@ type Phase = {
   minutes: number;
   dollars: number;
 };
+
+function appendUserParts(parts: VertexPart[]) {
+  const last = contents.at(-1);
+  if (last?.role === "user") last.parts.push(...parts);
+  else contents.push({ role: "user", parts });
+}
 
 // Talks until the phase's tool has been called. The conversation carries on
 // from one phase to the next, so the fix and the feature are made knowing the
@@ -440,77 +414,71 @@ async function converse(phase: Phase): Promise<void> {
       throw new Error(`花费超过 $${phase.dollars * HARD} 还没交${phase.thing}，按花费熔断`);
     if (turns - turnsBefore >= MOST_TURNS) throw new Error(`${MOST_TURNS} 轮还没交${phase.thing}，按轮数熔断`);
     turns++;
-    const message = await client.beta.messages
-      .stream({
-        model: args.model!,
-        max_tokens: 32_000,
-        system: systemText,
-        tools,
-        messages,
-        thinking: { type: "adaptive", display: "summarized" },
-        output_config: { effort },
-        ...(fast ? { speed: "fast" as const } : {}),
-        // Each turn resends the whole conversation: caching the end of it
-        // makes the next turn read all but its newest part from the cache.
-        cache_control: { type: "ephemeral" },
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-      })
-      .finalMessage();
-    // The whole content goes back as it came, thinking included: the API checks
-    // that earlier turns are unchanged.
-    messages.push({ role: "assistant", content: message.content });
+    const response = await client.generate({
+      model: args.model!,
+      system: systemText,
+      tools,
+      contents,
+      thinkingLevel,
+      maxOutputTokens: 32_768,
+    });
+    if (response.parts.length) contents.push({ role: "model", parts: response.parts });
     log({
       turn: turns,
-      model: message.model,
-      stop: message.stop_reason,
-      usage: message.usage,
-      content: message.content,
+      model: response.model,
+      stop: response.finishReason,
+      block: response.blockReason,
+      usage: response.usage,
+      parts: response.parts,
     });
-    models.add(message.model);
-    totals.input += message.usage.input_tokens;
-    totals.cacheWrite += message.usage.cache_creation_input_tokens ?? 0;
-    totals.cacheRead += message.usage.cache_read_input_tokens ?? 0;
-    totals.output += message.usage.output_tokens;
-    const [input, write, read, output] = PRICES[message.model.replace(/^.*\//, "")] ?? PRICES["claude-fable-5-1"]!;
+    models.add(response.model);
+    totals.input += response.usage.inputTokens;
+    totals.cacheRead += response.usage.cachedReadTokens;
+    totals.output += response.usage.outputTokens;
+    totals.thought += response.usage.thoughtTokens;
+    const [input, read, output] = PRICES[response.model.replace(/^.*\//, "")] ?? PRICES["gemini-4-neon"]!;
     dollarsSpent +=
-      ((message.usage.speed === "fast" ? 2 : 1) *
-        (message.usage.input_tokens * input +
-          (message.usage.cache_creation_input_tokens ?? 0) * write +
-          (message.usage.cache_read_input_tokens ?? 0) * read +
-          message.usage.output_tokens * output)) /
+      (response.usage.inputTokens * input +
+        response.usage.cachedReadTokens * read +
+        response.usage.outputTokens * output) /
       1_000_000;
-    for (const block of message.content) {
-      if (block.type === "thinking" && block.thinking) console.error(`[think] ${block.thinking.slice(0, 300)}`);
-      if (block.type === "text") console.error(`[text] ${block.text.slice(0, 300)}`);
+    for (const part of response.parts) {
+      if (part.thought && part.text) console.error(`[think] ${part.text.slice(0, 300)}`);
+      else if (part.text) console.error(`[text] ${part.text.slice(0, 300)}`);
     }
 
-    if (message.stop_reason === "refusal")
-      throw new Error(`the model declined (${message.stop_details?.category ?? "no category"})`);
-    const uses = message.content.filter((b) => b.type === "tool_use");
-    const reply: BetaContentBlockParam[] = await Promise.all(
+    if (response.blockReason || (response.finishReason && BLOCKED_FINISH.has(response.finishReason)))
+      throw new Error(`the model declined (${response.blockReason ?? response.finishReason})`);
+    const uses = response.parts.filter(
+      (p): p is VertexPart & { functionCall: NonNullable<VertexPart["functionCall"]> } => Boolean(p.functionCall),
+    );
+    const reply: VertexPart[] = await Promise.all(
       uses.map((use) => {
-        console.error(`[tool] ${use.name} ${JSON.stringify(use.input).slice(0, 200)}`);
-        return result(use.id, () => call(use.name, use.input as Record<string, unknown>));
+        const callArgs = use.functionCall.args ?? {};
+        console.error(`[tool] ${use.functionCall.name} ${JSON.stringify(callArgs).slice(0, 200)}`);
+        return result(use.functionCall, () => call(use.functionCall.name, callArgs));
       }),
     );
     // A phase's last tool result goes back with the next phase's request, so
     // the conversation stays whole.
     if (phase.done()) {
-      messages.push({ role: "user", content: reply });
+      appendUserParts(reply);
       return;
     }
-    if (message.stop_reason === "max_tokens" && !uses.length)
-      reply.push({ type: "text", text: "Your answer was cut off. Carry on." });
-    else if (!uses.length) {
-      const said = message.content
-        .flatMap((b) => (b.type === "text" ? [b.text.trim()] : []))
+    if (response.finishReason === "MAX_TOKENS" && !uses.length)
+      reply.push({ text: "Your answer was cut off. Carry on." });
+    else if (response.finishReason === "MALFORMED_FUNCTION_CALL" && !uses.length) {
+      if (++nudges > 2) throw new Error(`the model emitted repeated malformed function calls before ${phase.tool}`);
+      reply.push({ text: "Your last tool call was malformed. Retry it with valid JSON arguments." });
+    } else if (!uses.length) {
+      const said = response.parts
+        .flatMap((p) => (!p.thought && p.text ? [p.text.trim()] : []))
         .join(" ")
         .slice(0, 600);
       // It may decline to make a fix or a feature, as it was told it could.
-      if (phase.tool !== "submit_report") throw new Error(`Claude 没做${phase.thing}${said ? `：${said}` : ""}`);
+      if (phase.tool !== "submit_report") throw new Error(`Gemini 没做${phase.thing}${said ? `：${said}` : ""}`);
       if (++nudges > 2) throw new Error(`the model stopped without the ${phase.tool}`);
-      reply.push({ type: "text", text: `You haven't called ${phase.tool}. Finish what is needed, then call it.` });
+      reply.push({ text: `You haven't called ${phase.tool}. Finish what is needed, then call it.` });
     }
     const over =
       Date.now() - begun > phase.minutes * 60_000
@@ -523,22 +491,36 @@ async function converse(phase: Phase): Promise<void> {
     if (!warned && over) {
       warned = true;
       reply.push({
-        type: "text",
         text:
           phase.tool === "submit_report"
             ? `The ${over} is used up. Call submit_report now with what you have; put what you didn't get to in unverified.`
             : `The ${over} for the ${phase.tool.replace("submit_", "")} is used up. If what ${phase.tool} runs passes, call it now; if it can't, stop.`,
       });
     }
-    messages.push({ role: "user", content: reply });
+    appendUserParts(reply);
   }
 }
 
-async function result(id: string, work: () => Promise<string>): Promise<BetaToolResultBlockParam> {
+async function result(
+  callPart: NonNullable<VertexPart["functionCall"]>,
+  work: () => Promise<string>,
+): Promise<VertexPart> {
   try {
-    return { type: "tool_result", tool_use_id: id, content: await work() };
+    return {
+      functionResponse: {
+        ...(callPart.id ? { id: callPart.id } : {}),
+        name: callPart.name,
+        response: { output: await work() },
+      },
+    };
   } catch (error) {
-    return { type: "tool_result", tool_use_id: id, content: (error as Error).message, is_error: true };
+    return {
+      functionResponse: {
+        ...(callPart.id ? { id: callPart.id } : {}),
+        name: callPart.name,
+        response: { error: (error as Error).message },
+      },
+    };
   }
 }
 
@@ -566,9 +548,7 @@ async function change(kind: Kind, request: string, phaseMinutes: number, phaseDo
     if (reset.code !== 0) throw new Error(`还原插件目录失败：${reset.output.trim()}`);
     // After a phase that ended on the model's word (a fix it declined), the
     // request is a turn of its own; otherwise it goes with the last results.
-    const last = messages.at(-1)!;
-    if (last.role === "user") (last.content as BetaContentBlockParam[]).push({ type: "text", text: request });
-    else messages.push({ role: "user", content: [{ type: "text", text: request }] });
+    appendUserParts([{ text: request }]);
     asked = kind;
     await converse({
       tool: `submit_${kind}`,
@@ -602,7 +582,7 @@ else if (features.length)
 const cost = spent();
 const usage: Usage = {
   model: args.model!,
-  effort: fast ? `${effort}, fast` : effort,
+  effort,
   minutes: Math.round((Date.now() - started) / 6000) / 10,
   turns,
   toolCalls,

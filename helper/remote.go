@@ -23,6 +23,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	player "github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
@@ -38,6 +39,10 @@ const (
 // 30s default RPC timeout so a timed-out play request can never activate
 // playback after the app gave up.
 var playPrepareTimeout = 25 * time.Second
+
+// warmTimeout bounds background pre-warming and PrefetchKey warm-up so a
+// stalled edge cannot wedge the prewarm queue.
+var warmTimeout = 30 * time.Second
 
 // rpcError carries one of the standard plugin error codes.
 type rpcError struct {
@@ -76,11 +81,14 @@ type remoteServer struct {
 	wg     sync.WaitGroup
 
 	engine         *audioEngine
+	edge           *cdnhttp.EdgeTransport
 	httpCli        *http.Client
 	streamHTTPCli  *http.Client
 	reporter       *activity.Reporter
 	playMu         sync.Mutex
 	media          atomic.Pointer[accountPlayback]
+	audioMu        sync.Mutex
+	pendingAudio   map[string]pendingAudioHint
 	mutCustomize   func(*mutAACPlayer)
 	prefetchSeq    uint64
 	joinContainer  activity.Container
@@ -124,17 +132,23 @@ type remoteServer struct {
 
 func newRemoteServer(out io.Writer) (*remoteServer, error) {
 	ctx, cancel := context.WithCancel(context.Background())
+	edge := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		DialTimeout:           10 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	})
 	s := &remoteServer{
 		out:           out,
 		ctx:           ctx,
 		cancel:        cancel,
-		httpCli:       &http.Client{Timeout: 60 * time.Second},
+		edge:          edge,
+		httpCli:       &http.Client{Transport: edge, Timeout: 60 * time.Second},
 		authMode:      "native",
 		audioQuality:  "hires",
 		listenHistory: true,
 	}
 	s.streamHTTPCli = &http.Client{
-		Transport: amsdk.RouteTransport(nil, s.routePlayback),
+		Transport: amsdk.RouteTransport(edge, s.routePlayback),
 	}
 	s.engine = newAudioEngine(player.Events{Ended: s.ended, Transitioned: s.transitioned, Error: s.interrupted})
 	s.engine.SetHTTPClient(s.streamHTTPCli)
@@ -147,10 +161,14 @@ func (s *remoteServer) Close() {
 		s.closeAllLoginSessions()
 		s.closeCoverServer()
 		s.playMu.Lock()
+		s.clearPendingAudio()
 		s.retirePlaybackLocked()
 		s.playMu.Unlock()
 		s.engine.Close()
 		s.closeNativeLocked()
+		if s.edge != nil {
+			s.edge.CloseIdleConnections()
+		}
 	})
 }
 
@@ -212,8 +230,9 @@ func (s *remoteServer) ensureNativeManager() (*amcore.Manager, error) {
 		s.nativeMgr = nil
 	}
 	mgr, err := amcore.Open(filepath.Join(dataDir, "native"), amcore.ManagerOptions{
-		KeyCacheDir: filepath.Join(dataDir, "lossless", "keys"),
-		AMPClient:   s.sharedAMPClient(),
+		KeyCacheDir:     filepath.Join(dataDir, "lossless", "keys"),
+		AMPClient:       s.sharedAMPClient(),
+		CrossRegionMode: amcore.CrossRegionOff,
 	})
 	if err != nil {
 		return nil, err
@@ -793,6 +812,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	s.cfgMu.Unlock()
 	if changed {
+		s.clearPendingAudio()
 		s.retirePlaybackLocked()
 	} else if drop {
 		s.prefetchSeq++
@@ -1015,15 +1035,17 @@ func (s *remoteServer) handleResolve(raw json.RawMessage) (any, error) {
 	if err := s.bindPlayback(&p); err != nil {
 		return nil, err
 	}
+	warmCtx, cancel := context.WithTimeout(p.media.ctx, warmTimeout)
+	defer cancel()
 	if s.useMUTForTrack(p) {
-		if err := p.media.mut.Warm(p.media.ctx, p.TrackID); err != nil {
+		if err := p.media.mut.Warm(warmCtx, p.TrackID); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
 	}
 	r := p.media.session
 	quality := s.resolvePlayQuality(p)
-	if err := r.Warm(p.media.ctx, playback.Request{Policy: p.policy, ID: p.TrackID, Kind: playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))), Quality: quality, Ahead: true}); err != nil {
+	if err := r.Warm(warmCtx, playback.Request{Policy: p.policy, ID: p.TrackID, Kind: playback.Kind(strings.ToLower(strings.TrimSpace(p.Kind))), Quality: quality, Ahead: true}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true}, nil

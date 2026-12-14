@@ -9,14 +9,70 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/activity"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
+
+const maxPendingAudioTraits = 2048
+
+type pendingAudioHint struct {
+	traits []string
+	master string
+}
+
+func (s *remoteServer) noteAudioTraits(id string, traits []string) {
+	s.noteAudioMaster(id, traits, "")
+}
+
+func (s *remoteServer) noteAudioMaster(id string, traits []string, masterURL string) {
+	if s == nil || id == "" {
+		return
+	}
+	masterURL = strings.TrimSpace(masterURL)
+	if m := s.media.Load(); m != nil && m.session.Ready() {
+		m.session.NoteAudioMaster(id, traits, masterURL)
+		return
+	}
+	s.audioMu.Lock()
+	if m := s.media.Load(); m != nil && m.session.Ready() {
+		s.audioMu.Unlock()
+		m.session.NoteAudioMaster(id, traits, masterURL)
+		return
+	}
+	if s.pendingAudio == nil {
+		s.pendingAudio = make(map[string]pendingAudioHint)
+	}
+	if prev, ok := s.pendingAudio[id]; ok || len(s.pendingAudio) < maxPendingAudioTraits {
+		master := masterURL
+		if master == "" {
+			master = prev.master
+		}
+		cloned := slices.Clone(traits)
+		if len(cloned) == 0 && len(prev.traits) > 0 {
+			cloned = prev.traits
+		}
+		s.pendingAudio[id] = pendingAudioHint{
+			traits: cloned,
+			master: master,
+		}
+	}
+	s.audioMu.Unlock()
+}
+
+func (s *remoteServer) clearPendingAudio() {
+	s.audioMu.Lock()
+	clear(s.pendingAudio)
+	s.audioMu.Unlock()
+}
 
 // A playback identity never follows a mutable default account. A legacy
 // sign-in without a stable account selector gets an opaque token fingerprint.
@@ -65,6 +121,7 @@ func (s *remoteServer) retirePlaybackLocked() {
 	if m == nil {
 		return
 	}
+	s.clearPendingAudio()
 	s.prefetchSeq++
 	s.joinContainer = activity.Container{}
 	m.cancel()
@@ -139,7 +196,13 @@ func (s *remoteServer) playbackSession() (*accountPlayback, error) {
 		cfg.MediaUserToken = func(context.Context, bool) (string, error) { return token, nil }
 	}
 	session, err := amsdk.NewSession(amsdk.SessionConfig{
-		Playback: cfg, Helper: amhelper.Config{Engine: eng, Cache: subdir("lossless"), Uploads: subdir("uploads"), Apple: apple},
+		Playback: cfg, Helper: amhelper.Config{
+			Engine:       eng,
+			Cache:        subdir("lossless"),
+			Uploads:      subdir("uploads"),
+			Apple:        apple,
+			CDNTransport: s.edge,
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -154,7 +217,27 @@ func (s *remoteServer) playbackSession() (*accountPlayback, error) {
 		m.mut.SetCacheDir(scope.Dir(cfg.CacheDir))
 	}
 	s.reporter = s.newReporter(owner, scope.Storefront)
+	s.audioMu.Lock()
+	for id, hint := range s.pendingAudio {
+		session.NoteAudioMaster(id, hint.traits, hint.master)
+	}
+	clear(s.pendingAudio)
 	s.media.Store(m)
+	s.audioMu.Unlock()
+	// Warm the global FairPlay prefetch key (and play.itunes.apple.com HTTP/2 TLS
+	// + FPS certificate) once per native session so the first uncached play can
+	// stream moof #0 without blocking on /music/fps.
+	if eng != nil && apple == "" {
+		warmEng := eng
+		sessionCtx := m.ctx
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			warmCtx, cancel := context.WithTimeout(ampapi.WithPriority(sessionCtx, ampapi.BackgroundPriority), warmTimeout)
+			defer cancel()
+			_, _ = warmEng.Key(warmCtx, amcore.PrefetchAdamID, hls.PrefetchKey)
+		}()
+	}
 	return m, nil
 }
 
@@ -222,6 +305,9 @@ func (s *remoteServer) changeLogin(token, region, account string, guard *loginGu
 	changed := old != s.identityLocked()
 	s.cfgMu.Unlock()
 	// A fresh login can replace the native binding without changing ID or region.
+	if changed {
+		s.clearPendingAudio()
+	}
 	if m := s.media.Load(); m != nil && (changed || !m.session.Ready()) {
 		s.retirePlaybackLocked()
 	}

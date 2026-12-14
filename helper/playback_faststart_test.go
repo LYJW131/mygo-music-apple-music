@@ -231,6 +231,40 @@ func TestSharedHintStoreAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// 2b. Fresh HintStore observations must supersede older stereo traits cached
+	// in playback.json on disk: retire the live session (leaving playback.json
+	// with ["lossless"] for 1005), browse 1005 with newly added "atmos", and
+	// verify hires+headphones attempts binaural Atmos (/m3u8) instead of skipping it.
+	s.playMu.Lock()
+	s.retirePlaybackLocked()
+	s.playMu.Unlock()
+	s.browseItemToTrackDTO(browse.Item{
+		Kind:                   browse.ItemSong,
+		ID:                     "1001",
+		RawType:                "songs",
+		Title:                  "Catalog Song",
+		AudioTraits:            []string{"lossless"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1001/master.m3u8",
+		ExtendedAssetURLsKnown: true,
+	})
+	s.browseItemToTrackDTO(browse.Item{
+		Kind:                   browse.ItemSong,
+		ID:                     "1005",
+		RawType:                "songs",
+		Title:                  "SDK Search Song (Atmos Added)",
+		AudioTraits:            []string{"lossless", "atmos"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1005/master.m3u8",
+		ExtendedAssetURLsKnown: true,
+	})
+	m, err = s.playbackSession()
+	if err != nil {
+		t.Fatalf("reopen playbackSession: %v", err)
+	}
+	_, _ = m.session.Resolve(t.Context(), playback.Request{ID: "1005", Quality: "hires+headphones"})
+	if m3u8Calls.Load() == 0 {
+		t.Fatalf("expected fresh Atmos hint to override disk stereo playback.json and probe /m3u8, got 0 /m3u8 calls")
+	}
+
 	// 3. Signing out and switching accounts clear audioHints even when playbackSession
 	// is nil, and HintStore enforces its 4096-entry LRU capacity.
 	if r := h.call("signOut", nil); !r.OK {

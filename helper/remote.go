@@ -87,8 +87,7 @@ type remoteServer struct {
 	reporter       *activity.Reporter
 	playMu         sync.Mutex
 	media          atomic.Pointer[accountPlayback]
-	audioMu        sync.Mutex
-	pendingAudio   map[string]pendingAudioHint
+	audioHints     playback.HintStore
 	mutCustomize   func(*mutAACPlayer)
 	prefetchSeq    uint64
 	joinContainer  activity.Container
@@ -161,7 +160,7 @@ func (s *remoteServer) Close() {
 		s.closeAllLoginSessions()
 		s.closeCoverServer()
 		s.playMu.Lock()
-		s.clearPendingAudio()
+		s.audioHints.Clear()
 		s.retirePlaybackLocked()
 		s.playMu.Unlock()
 		s.engine.Close()
@@ -812,7 +811,7 @@ func (s *remoteServer) handleConfigure(raw json.RawMessage) (any, error) {
 	}
 	s.cfgMu.Unlock()
 	if changed {
-		s.clearPendingAudio()
+		s.audioHints.Clear()
 		s.retirePlaybackLocked()
 	} else if drop {
 		s.prefetchSeq++

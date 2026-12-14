@@ -41,10 +41,10 @@ func TestEdgeTransportWired(t *testing.T) {
 	}
 }
 
-// Audio traits and extendedAssetUrls.enhancedHls seen before the playback
-// session lazily opens must survive until playback starts so uncached lossless
-// plays skip both the catalog SongMetadata round-trip and subPlaybackDispatch.
-func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
+// Audio traits and extendedAssetUrls.enhancedHls observed before the playback
+// session lazily opens must be shared via playback.HintStore so uncached
+// lossless plays skip both catalog SongMetadata lookups and subPlaybackDispatch.
+func TestSharedHintStoreAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	var catalogCalls atomic.Int32
 	var m3u8Calls atomic.Int32
 	var mu sync.Mutex
@@ -67,6 +67,9 @@ func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/v1/catalog/jp/search":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":{"songs":{"data":[{"id":"1005","type":"songs","attributes":{"name":"SDK Search Song","audioTraits":["lossless"],"extendedAssetUrls":{"enhancedHls":"https://aod-ssl.itunes.apple.com/hls/1005/master.m3u8"}}}]}}}`))
 		case strings.Contains(r.URL.Path, "/v1/catalog/") && strings.Contains(r.URL.Path, "/songs/"):
 			catalogCalls.Add(1)
 			http.Error(w, `{"errors":[]}`, http.StatusNotFound)
@@ -119,62 +122,92 @@ func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	}
 
 	// 1. Feed audioTraits + enhancedHls across catalog browse item, library browse
-	// item with catalog relationship, and ampapi.Song while session is still nil.
+	// item with catalog relationship, ampapi.Song, and amsdk.Data while session is nil.
 	s.browseItemToTrackDTO(browse.Item{
-		Kind:        browse.ItemSong,
-		ID:          "1001",
-		RawType:     "songs",
-		Title:       "Catalog Song",
-		AudioTraits: []string{"lossless"},
-		EnhancedHLS: "https://aod-ssl.itunes.apple.com/hls/1001/master.m3u8",
+		Kind:                   browse.ItemSong,
+		ID:                     "1001",
+		RawType:                "songs",
+		Title:                  "Catalog Song",
+		AudioTraits:            []string{"lossless"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1001/master.m3u8",
+		ExtendedAssetURLsKnown: true,
 	})
 	s.browseItemToTrackDTO(browse.Item{
-		Kind:        browse.ItemSong,
-		ID:          "1002",
-		RawType:     "library-songs",
-		Title:       "Library Song With Catalog",
-		AudioTraits: []string{"lossless"},
-		EnhancedHLS: "https://aod-ssl.itunes.apple.com/hls/1002/master.m3u8",
+		Kind:                   browse.ItemSong,
+		ID:                     "1002",
+		RawType:                "library-songs",
+		Title:                  "Library Song With Catalog",
+		AudioTraits:            []string{"lossless"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1002/master.m3u8",
+		ExtendedAssetURLsKnown: true,
 	})
 	s.songToDTO(ampapi.Song{
-		ID:          "1003",
-		Name:        "Station Song",
-		AudioTraits: []string{"lossless"},
-		EnhancedHLS: "https://aod-ssl.itunes.apple.com/hls/1003/master.m3u8",
+		ID:                     "1003",
+		Name:                   "Station Song",
+		AudioTraits:            []string{"lossless"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1003/master.m3u8",
+		ExtendedAssetURLsKnown: true,
 	})
+	if _, err := s.musicData("jp", "tok-1", "").Catalog().Search(t.Context(), "faststart", browse.SearchOptions{Types: []string{"songs"}}); err != nil {
+		t.Fatalf("amsdk.Data Catalog.Search: %v", err)
+	}
 
-	// Library song without catalog audio hints must not poison pendingAudio.
+	// Library song without catalog audio hints and stub catalog song without
+	// expanded fields must not poison HintStore.
 	s.browseItemToTrackDTO(browse.Item{
 		Kind:    browse.ItemSong,
 		ID:      "1004",
 		RawType: "library-songs",
 		Title:   "Library Song Without Traits",
 	})
-	s.audioMu.Lock()
-	if _, poisoned := s.pendingAudio["1004"]; poisoned {
-		s.audioMu.Unlock()
-		t.Fatal("library song without traits/enhancedHls should not be cached in pendingAudio")
-	}
-	if len(s.pendingAudio) != 3 {
-		got := len(s.pendingAudio)
-		s.audioMu.Unlock()
-		t.Fatalf("pendingAudio len = %d, want 3", got)
-	}
-	s.audioMu.Unlock()
+	s.songToDTO(ampapi.Song{
+		ID:   "1006",
+		Name: "Unexpanded Catalog Stub",
+	})
+	// Traits-only observation must not mark MasterKnown true when extendedAssetUrls was omitted.
+	s.songToDTO(ampapi.Song{
+		ID:          "1007",
+		Name:        "Traits Only Song",
+		AudioTraits: []string{"lossless"},
+	})
+	// Confirmed-empty fields must preserve tri-state presence.
+	s.browseItemToTrackDTO(browse.Item{
+		Kind:                   browse.ItemSong,
+		ID:                     "1008",
+		RawType:                "songs",
+		Title:                  "Confirmed Empty Song",
+		AudioTraits:            []string{},
+		ExtendedAssetURLsKnown: true,
+	})
 
-	// 2. Opening playbackSession flushes pending hints into the session and clears pendingAudio.
+	for _, id := range []string{"1004", "1006"} {
+		if _, poisoned := s.audioHints.Lookup("jp", id); poisoned {
+			t.Fatalf("song %s without audioTraits/extendedAssetUrls should not be cached in HintStore", id)
+		}
+	}
+	if got, ok := s.audioHints.Lookup("jp", "1007"); !ok || !got.TraitsKnown || got.MasterKnown {
+		t.Fatalf("traits-only hint = %+v (ok=%v), want TraitsKnown=true MasterKnown=false", got, ok)
+	}
+	if got, ok := s.audioHints.Lookup("jp", "1008"); !ok || !got.TraitsKnown || len(got.Traits) != 0 || !got.MasterKnown || got.MasterURL != "" {
+		t.Fatalf("confirmed-empty hint = %+v (ok=%v), want empty known traits and master", got, ok)
+	}
+	for _, id := range []string{"1001", "1002", "1003", "1005"} {
+		if _, ok := s.audioHints.Lookup("jp", id); !ok {
+			t.Fatalf("expected HintStore to contain jp/%s", id)
+		}
+		if _, leaked := s.audioHints.Lookup("us", id); leaked {
+			t.Fatalf("expected jp/%s hint not to leak into us storefront", id)
+		}
+	}
+
+	// 2. Opening playbackSession shares s.audioHints with the resolver so Resolve
+	// hits enhancedHls directly with zero catalog or /m3u8 round-trips.
 	m, err := s.playbackSession()
 	if err != nil {
 		t.Fatalf("playbackSession: %v", err)
 	}
-	s.audioMu.Lock()
-	afterFlush := len(s.pendingAudio)
-	s.audioMu.Unlock()
-	if afterFlush != 0 {
-		t.Fatalf("pendingAudio after flush = %d, want 0", afterFlush)
-	}
 
-	for _, id := range []string{"1001", "1002", "1003"} {
+	for _, id := range []string{"1001", "1002", "1003", "1005"} {
 		st, err := m.session.Resolve(t.Context(), playback.Request{ID: id, Quality: "hires"})
 		if err != nil {
 			t.Fatalf("Resolve(%s, hires): %v", id, err)
@@ -190,7 +223,7 @@ func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 		t.Fatalf("expected 0 /m3u8 (subPlaybackDispatch) calls on enhancedHls fast path, got %d", m3u8Calls.Load())
 	}
 	mu.Lock()
-	for _, id := range []string{"1001", "1002", "1003"} {
+	for _, id := range []string{"1001", "1002", "1003", "1005"} {
 		if masterHits[id] == 0 {
 			mu.Unlock()
 			t.Fatalf("expected enhancedHls master %s to be fetched directly", id)
@@ -198,19 +231,74 @@ func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3. Switching accounts clears pendingAudio even when playbackSession is nil,
-	// and pendingAudio enforces maxPendingAudioTraits.
+	// 2b. Fresh HintStore observations must supersede older stereo traits cached
+	// in playback.json on disk: retire the live session (leaving playback.json
+	// with ["lossless"] for 1005), browse 1005 with newly added "atmos", and
+	// verify hires+headphones attempts binaural Atmos (/m3u8) instead of skipping it.
+	s.playMu.Lock()
+	s.retirePlaybackLocked()
+	s.playMu.Unlock()
+	s.browseItemToTrackDTO(browse.Item{
+		Kind:                   browse.ItemSong,
+		ID:                     "1001",
+		RawType:                "songs",
+		Title:                  "Catalog Song",
+		AudioTraits:            []string{"lossless"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1001/master.m3u8",
+		ExtendedAssetURLsKnown: true,
+	})
+	s.browseItemToTrackDTO(browse.Item{
+		Kind:                   browse.ItemSong,
+		ID:                     "1005",
+		RawType:                "songs",
+		Title:                  "SDK Search Song (Atmos Added)",
+		AudioTraits:            []string{"lossless", "atmos"},
+		EnhancedHLS:            "https://aod-ssl.itunes.apple.com/hls/1005/master.m3u8",
+		ExtendedAssetURLsKnown: true,
+	})
+	m, err = s.playbackSession()
+	if err != nil {
+		t.Fatalf("reopen playbackSession: %v", err)
+	}
+	_, _ = m.session.Resolve(t.Context(), playback.Request{ID: "1005", Quality: "hires+headphones"})
+	if m3u8Calls.Load() == 0 {
+		t.Fatalf("expected fresh Atmos hint to override disk stereo playback.json and probe /m3u8, got 0 /m3u8 calls")
+	}
+
+	// 3. Signing out and switching accounts clear audioHints even when playbackSession
+	// is nil, and HintStore enforces its 4096-entry LRU capacity.
 	if r := h.call("signOut", nil); !r.OK {
 		t.Fatalf("signOut: %v", r.Error)
 	}
-	for i := range maxPendingAudioTraits + 10 {
-		s.noteAudioMaster(strconv.Itoa(20000+i), []string{"lossless"}, "")
+	if _, ok := s.audioHints.Lookup("jp", "1001"); ok {
+		t.Fatal("expected signOut to clear audioHints")
 	}
-	s.audioMu.Lock()
-	capped := len(s.pendingAudio)
-	s.audioMu.Unlock()
-	if capped != maxPendingAudioTraits {
-		t.Fatalf("pendingAudio cap = %d, want %d", capped, maxPendingAudioTraits)
+
+	const hintStoreCap = 4096
+	const overflow = 10
+	for i := range hintStoreCap + overflow {
+		s.noteAudioHints("", strconv.Itoa(20000+i), playback.AudioHints{
+			TraitsKnown: true,
+			Traits:      []string{"lossless"},
+		})
+	}
+	sf := s.currentStorefront()
+	surviving := 0
+	for i := range hintStoreCap + overflow {
+		id := strconv.Itoa(20000 + i)
+		_, ok := s.audioHints.Lookup(sf, id)
+		if ok {
+			surviving++
+		}
+		if i < overflow && ok {
+			t.Fatalf("expected oldest entry %s to be evicted by %d cap", id, hintStoreCap)
+		}
+		if i >= overflow && !ok {
+			t.Fatalf("expected recent entry %s to remain within %d cap", id, hintStoreCap)
+		}
+	}
+	if surviving != hintStoreCap {
+		t.Fatalf("HintStore surviving entries = %d, want %d", surviving, hintStoreCap)
 	}
 
 	if r := h.call("configure", map[string]any{
@@ -222,11 +310,10 @@ func TestPendingAudioMasterAvoidsCatalogLookupAndClearsOnSwitch(t *testing.T) {
 	}); !r.OK {
 		t.Fatalf("configure acct-2: %v", r.Error)
 	}
-	s.audioMu.Lock()
-	cleared := len(s.pendingAudio)
-	s.audioMu.Unlock()
-	if cleared != 0 {
-		t.Fatalf("expected account switch to clear pendingAudio, left %d entries", cleared)
+	for i := overflow; i < hintStoreCap+overflow; i++ {
+		if _, ok := s.audioHints.Lookup(sf, strconv.Itoa(20000+i)); ok {
+			t.Fatalf("expected account switch to clear audioHints, entry %d still present", 20000+i)
+		}
 	}
 }
 

@@ -125,7 +125,12 @@ func (s *remoteServer) resolveMUT(override string) string {
 // Capture credentials once per RPC. A caller-supplied token must never be
 // substituted with the host's active login on a rejected page.
 func (s *remoteServer) musicData(sf, token, override string) *amsdk.Data {
-	cfg := amsdk.DataConfig{API: s.sharedAMPClient(), Scope: playback.Scope{Storefront: sf}, MediaUserToken: amsdk.FixedToken(token)}
+	cfg := amsdk.DataConfig{
+		API:            s.sharedAMPClient(),
+		Hints:          &s.audioHints,
+		Scope:          playback.Scope{Storefront: sf},
+		MediaUserToken: amsdk.FixedToken(token),
+	}
 	if strings.TrimSpace(override) != "" {
 		return amsdk.NewData(cfg)
 	}
@@ -159,7 +164,15 @@ func (s *remoteServer) musicData(sf, token, override string) *amsdk.Data {
 }
 
 func (s *remoteServer) personalData(p ampCommonParams) *amsdk.Data {
-	return s.musicData("", s.resolveMUT(p.MediaUserToken), p.MediaUserToken)
+	sf := strings.ToLower(strings.TrimSpace(p.Storefront))
+	if !ampapi.ValidStorefront(sf) {
+		if strings.TrimSpace(p.MediaUserToken) == "" {
+			sf = s.knownStorefront()
+		} else {
+			sf = ""
+		}
+	}
+	return s.musicData(sf, s.resolveMUT(p.MediaUserToken), p.MediaUserToken)
 }
 
 func (s *remoteServer) resolveLanguage(override string) string {
@@ -292,8 +305,12 @@ func mapAMPError(err error) error {
 }
 
 func (s *remoteServer) songToDTO(song ampapi.Song) ampTrackDTO {
-	if ampapi.IsCatalogID(song.ID) {
-		s.noteAudioMaster(song.ID, song.AudioTraits, song.EnhancedHLS)
+	return s.songToDTOIn("", song)
+}
+
+func (s *remoteServer) songToDTOIn(sf string, song ampapi.Song) ampTrackDTO {
+	if cs := amsdk.CatalogSong(song); !cs.Uploaded && cs.CatalogID != "" {
+		s.noteAudioHints(sf, cs.CatalogID, cs.Hints)
 	}
 	uploaded := ampapi.IsLibrarySongID(song.ID)
 	artURL, _ := song.DisplayArtwork()
@@ -314,10 +331,12 @@ func (s *remoteServer) songToDTO(song ampapi.Song) ampTrackDTO {
 }
 
 func (s *remoteServer) browseItemToTrackDTO(it browse.Item) ampTrackDTO {
-	if it.RawType == "songs" {
-		s.noteAudioMaster(it.ID, it.AudioTraits, it.EnhancedHLS)
-	} else if it.RawType == "library-songs" && ampapi.IsCatalogID(it.ID) && (len(it.AudioTraits) > 0 || it.EnhancedHLS != "") {
-		s.noteAudioMaster(it.ID, it.AudioTraits, it.EnhancedHLS)
+	return s.browseItemToTrackDTOIn("", it)
+}
+
+func (s *remoteServer) browseItemToTrackDTOIn(sf string, it browse.Item) ampTrackDTO {
+	if bs, ok := amsdk.BrowseSong(it); ok && !bs.Uploaded && bs.CatalogID != "" {
+		s.noteAudioHints(sf, bs.CatalogID, bs.Hints)
 	}
 	return ampTrackDTO{
 		ID:          it.ID,
@@ -380,7 +399,7 @@ func browseItemToStationDTO(it browse.Item) ampStationDTO {
 	}
 }
 
-func (s *remoteServer) browseSectionToDTO(sec browse.Section) ampSectionDTO {
+func (s *remoteServer) browseSectionToDTOIn(sf string, sec browse.Section) ampSectionDTO {
 	out := ampSectionDTO{
 		ID:      sec.ID,
 		Title:   sec.Title,
@@ -390,7 +409,7 @@ func (s *remoteServer) browseSectionToDTO(sec browse.Section) ampSectionDTO {
 	for _, it := range sec.Items {
 		switch it.Kind {
 		case browse.ItemSong:
-			out.Tracks = append(out.Tracks, s.browseItemToTrackDTO(it))
+			out.Tracks = append(out.Tracks, s.browseItemToTrackDTOIn(sf, it))
 		case browse.ItemAlbum:
 			out.Albums = append(out.Albums, browseItemToAlbumDTO(it))
 		case browse.ItemArtist:
@@ -769,7 +788,7 @@ func (s *remoteServer) handleAMPSearch(raw json.RawMessage) (any, error) {
 	)
 	groups := make([]map[string]any, 0, len(res.Groups))
 	for _, g := range res.Groups {
-		sec := s.browseSectionToDTO(browse.Section{ID: g.Key, Title: g.Name, Style: g.Style, Items: g.Items})
+		sec := s.browseSectionToDTOIn(sf, browse.Section{ID: g.Key, Title: g.Name, Style: g.Style, Items: g.Items})
 		tracks = append(tracks, sec.Tracks...)
 		albums = append(albums, sec.Albums...)
 		artists = append(artists, sec.Artists...)
@@ -850,7 +869,7 @@ func (s *remoteServer) handleAMPCharts(raw json.RawMessage) (any, error) {
 	}
 	sections := make([]ampSectionDTO, 0, len(page.Sections))
 	for _, sec := range page.Sections {
-		sections = append(sections, s.browseSectionToDTO(sec))
+		sections = append(sections, s.browseSectionToDTOIn(sf, sec))
 	}
 	return map[string]any{
 		"title":      page.Title,
@@ -877,7 +896,7 @@ func (s *remoteServer) handleAMPRecommendations(raw json.RawMessage) (any, error
 	}
 	sections := make([]ampSectionDTO, 0, len(page.Sections))
 	for _, sec := range page.Sections {
-		sections = append(sections, s.browseSectionToDTO(sec))
+		sections = append(sections, s.browseSectionToDTOIn(p.Storefront, sec))
 	}
 	return map[string]any{
 		"title":    page.Title,
@@ -930,7 +949,7 @@ func (s *remoteServer) handleAMPBrowseHome(raw json.RawMessage) (any, error) {
 		}); err == nil && page != nil {
 			chartSections = make([]ampSectionDTO, 0, len(page.Sections))
 			for _, sec := range page.Sections {
-				chartSections = append(chartSections, s.browseSectionToDTO(sec))
+				chartSections = append(chartSections, s.browseSectionToDTOIn(sf, sec))
 			}
 		}
 	}()
@@ -946,7 +965,7 @@ func (s *remoteServer) handleAMPBrowseHome(raw json.RawMessage) (any, error) {
 			}); err == nil && page != nil {
 				recSections = make([]ampSectionDTO, 0, len(page.Sections))
 				for _, sec := range page.Sections {
-					recSections = append(recSections, s.browseSectionToDTO(sec))
+					recSections = append(recSections, s.browseSectionToDTOIn(sf, sec))
 				}
 			}
 		}()
@@ -957,7 +976,7 @@ func (s *remoteServer) handleAMPBrowseHome(raw json.RawMessage) (any, error) {
 			}); err == nil {
 				recentTracks = make([]ampTrackDTO, 0, len(tracks))
 				for _, tr := range tracks {
-					recentTracks = append(recentTracks, s.songToDTO(tr))
+					recentTracks = append(recentTracks, s.songToDTOIn(sf, tr))
 				}
 			}
 		}()
@@ -1013,7 +1032,7 @@ func (s *remoteServer) handleAMPAlbum(raw json.RawMessage) (any, error) {
 	}
 	tracks := make([]ampTrackDTO, 0, len(page.Tracks))
 	for _, tr := range page.Tracks {
-		tracks = append(tracks, s.browseItemToTrackDTO(tr))
+		tracks = append(tracks, s.browseItemToTrackDTOIn(sf, tr))
 	}
 	return map[string]any{
 		"album":  alb,
@@ -1123,7 +1142,7 @@ func (s *remoteServer) handleAMPArtist(raw json.RawMessage) (any, error) {
 	}
 	tracks := make([]ampTrackDTO, 0, len(page.TopSongs))
 	for _, tr := range page.TopSongs {
-		tracks = append(tracks, s.browseItemToTrackDTO(tr))
+		tracks = append(tracks, s.browseItemToTrackDTOIn(sf, tr))
 	}
 	albums := make([]ampAlbumDTO, 0, len(page.Albums))
 	for _, al := range page.Albums {
@@ -1185,7 +1204,7 @@ func (s *remoteServer) handleAMPPlaylist(raw json.RawMessage) (any, error) {
 				Language:       lang,
 				MediaUserToken: mut,
 			}); lerr == nil && libPage != nil && libPage.CanEdit {
-				return s.richPlaylistPageToDTO(libPage, true), nil
+				return s.richPlaylistPageToDTO(sf, libPage, true), nil
 			}
 		}
 	}
@@ -1199,13 +1218,13 @@ func (s *remoteServer) handleAMPPlaylist(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.richPlaylistPageToDTO(page, strings.HasPrefix(id, "p.")), nil
+	return s.richPlaylistPageToDTO(sf, page, strings.HasPrefix(id, "p.")), nil
 }
 
-func (s *remoteServer) richPlaylistPageToDTO(page *browse.RichPlaylistPage, isLibrary bool) map[string]any {
+func (s *remoteServer) richPlaylistPageToDTO(sf string, page *browse.RichPlaylistPage, isLibrary bool) map[string]any {
 	tracks := make([]ampTrackDTO, 0, len(page.Tracks))
 	for _, tr := range page.Tracks {
-		tracks = append(tracks, s.browseItemToTrackDTO(tr))
+		tracks = append(tracks, s.browseItemToTrackDTOIn(sf, tr))
 	}
 	pl := ampPlaylistDTO{
 		ID:          page.Playlist.ID,
@@ -1245,7 +1264,7 @@ func (s *remoteServer) handleAMPTrack(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"track": s.songToDTO(song)}, nil
+	return map[string]any{"track": s.songToDTOIn(sf, song)}, nil
 }
 
 func (s *remoteServer) handleAMPStations(raw json.RawMessage) (any, error) {
@@ -1330,7 +1349,7 @@ func (s *remoteServer) handleAMPStationNext(raw json.RawMessage) (any, error) {
 	}
 	tracks := make([]ampTrackDTO, 0, len(songs))
 	for _, song := range songs {
-		tracks = append(tracks, s.songToDTO(song))
+		tracks = append(tracks, s.songToDTOIn(p.Storefront, song))
 	}
 	return map[string]any{"tracks": tracks}, nil
 }
@@ -1583,7 +1602,7 @@ func (s *remoteServer) handleAMPRecentPlayedTracks(raw json.RawMessage) (any, er
 	}
 	tracks := make([]ampTrackDTO, 0, len(songs))
 	for _, song := range songs {
-		tracks = append(tracks, s.songToDTO(song))
+		tracks = append(tracks, s.songToDTOIn(p.Storefront, song))
 	}
 	return map[string]any{"tracks": tracks}, nil
 }

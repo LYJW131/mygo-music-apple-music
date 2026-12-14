@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -22,56 +21,37 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
-const maxPendingAudioTraits = 2048
-
-type pendingAudioHint struct {
-	traits []string
-	master string
-}
-
-func (s *remoteServer) noteAudioTraits(id string, traits []string) {
-	s.noteAudioMaster(id, traits, "")
-}
-
-func (s *remoteServer) noteAudioMaster(id string, traits []string, masterURL string) {
-	if s == nil || id == "" {
-		return
+func (s *remoteServer) knownStorefront() string {
+	s.cfgMu.Lock()
+	sf := strings.ToLower(strings.TrimSpace(s.storefront))
+	s.cfgMu.Unlock()
+	if ampapi.ValidStorefront(sf) {
+		return sf
 	}
-	masterURL = strings.TrimSpace(masterURL)
-	if m := s.media.Load(); m != nil && m.session.Ready() {
-		m.session.NoteAudioMaster(id, traits, masterURL)
-		return
-	}
-	s.audioMu.Lock()
-	if m := s.media.Load(); m != nil && m.session.Ready() {
-		s.audioMu.Unlock()
-		m.session.NoteAudioMaster(id, traits, masterURL)
-		return
-	}
-	if s.pendingAudio == nil {
-		s.pendingAudio = make(map[string]pendingAudioHint)
-	}
-	if prev, ok := s.pendingAudio[id]; ok || len(s.pendingAudio) < maxPendingAudioTraits {
-		master := masterURL
-		if master == "" {
-			master = prev.master
-		}
-		cloned := slices.Clone(traits)
-		if len(cloned) == 0 && len(prev.traits) > 0 {
-			cloned = prev.traits
-		}
-		s.pendingAudio[id] = pendingAudioHint{
-			traits: cloned,
-			master: master,
+	if m := s.media.Load(); m != nil {
+		if sf = strings.ToLower(strings.TrimSpace(m.session.Scope().Storefront)); ampapi.ValidStorefront(sf) {
+			return sf
 		}
 	}
-	s.audioMu.Unlock()
+	return ""
 }
 
-func (s *remoteServer) clearPendingAudio() {
-	s.audioMu.Lock()
-	clear(s.pendingAudio)
-	s.audioMu.Unlock()
+func (s *remoteServer) currentStorefront() string {
+	if sf := s.knownStorefront(); sf != "" {
+		return sf
+	}
+	return "us"
+}
+
+func (s *remoteServer) noteAudioHints(sf, id string, hints playback.AudioHints) {
+	if s == nil {
+		return
+	}
+	sf = strings.ToLower(strings.TrimSpace(sf))
+	if !ampapi.ValidStorefront(sf) {
+		sf = s.currentStorefront()
+	}
+	s.audioHints.Note(sf, id, hints)
 }
 
 // A playback identity never follows a mutable default account. A legacy
@@ -121,7 +101,7 @@ func (s *remoteServer) retirePlaybackLocked() {
 	if m == nil {
 		return
 	}
-	s.clearPendingAudio()
+	s.audioHints.Clear()
 	s.prefetchSeq++
 	s.joinContainer = activity.Container{}
 	m.cancel()
@@ -189,7 +169,7 @@ func (s *remoteServer) playbackSession() (*accountPlayback, error) {
 		return filepath.Join(owner.dir, name)
 	}
 	cfg := playback.Config{
-		Scope: scope, CacheDir: subdir("playback"), HTTPClient: &http.Client{Transport: s.httpCli.Transport}, API: s.sharedAMPClient(),
+		Scope: scope, Hints: &s.audioHints, CacheDir: subdir("playback"), HTTPClient: &http.Client{Transport: s.httpCli.Transport}, API: s.sharedAMPClient(),
 		Storefront: func(context.Context) (string, error) { return scope.Storefront, nil },
 	}
 	if eng == nil {
@@ -217,13 +197,7 @@ func (s *remoteServer) playbackSession() (*accountPlayback, error) {
 		m.mut.SetCacheDir(scope.Dir(cfg.CacheDir))
 	}
 	s.reporter = s.newReporter(owner, scope.Storefront)
-	s.audioMu.Lock()
-	for id, hint := range s.pendingAudio {
-		session.NoteAudioMaster(id, hint.traits, hint.master)
-	}
-	clear(s.pendingAudio)
 	s.media.Store(m)
-	s.audioMu.Unlock()
 	// Warm the global FairPlay prefetch key (and play.itunes.apple.com HTTP/2 TLS
 	// + FPS certificate) once per native session so the first uncached play can
 	// stream moof #0 without blocking on /music/fps.
@@ -306,7 +280,7 @@ func (s *remoteServer) changeLogin(token, region, account string, guard *loginGu
 	s.cfgMu.Unlock()
 	// A fresh login can replace the native binding without changing ID or region.
 	if changed {
-		s.clearPendingAudio()
+		s.audioHints.Clear()
 	}
 	if m := s.media.Load(); m != nil && (changed || !m.session.Ready()) {
 		s.retirePlaybackLocked()
